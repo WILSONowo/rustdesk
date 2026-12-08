@@ -1,0 +1,158 @@
+{
+  "repository": "rustdesk/rustdesk",
+  "tag": "1.5.4",
+  "commit": "244a2dc3e66453747902824b618f5a73dfd17d80",
+  "release_id": 470017375,
+  "assets": [
+    {
+      "name": "rustdesk-1.5.4-0-x86_64.pkg.tar.zst",
+      "size": 27630933,
+      "digest": "sha256:2eeb5de59aa63cc00e82fd030cd35e2a304a4ee35c612f36781722726caf3723"
+    },
+    {
+      "name": "rustdesk-1.5.4-0.aarch64-suse.rpm",
+      "size": 33991069,
+      "digest": "sha256:325f5ca34091e7535fe5d978517b5ddaea4a739741f9c56968e364a4972ee1c8"
+    },
+    {
+      "name": "rustdesk-1.5.4-0.aarch64.rpm",
+      "size": 33991013,
+      "digest": "sha256:2e41d6523d43709bc8b863fab3d8e42f125823761c2a20e5d5887bad7100f999"
+    },
+    {
+      "name": "rustdesk-1.5.4-0.x86_64-suse.rpm",
+      "size": 34859103,
+      "digest": "sha256:ab54078af0d2aedbf4f6a40ea6bc938b6c890feb8edfba2454b7b45293021d58"
+    },
+    {
+      "name": "rustdesk-1.5.4-0.x86_64.rpm",
+      "size": 34859047,
+      "digest": "sha256:d7f5cd64cd41b35c2b5978aab4f732399d1279b365cec4b1d6e8bf78fff7be14"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64-signed.apk",
+      "size": 29331642,
+      "digest": "sha256:e127579c910535d612d439b637444eeaa7c422fd63064b33b62568fbb1384407"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.AppImage",
+      "size": 85940744,
+      "digest": "sha256:b0d3247f31367258f729702a3ab097abc09d1646fd91fb32fcef94bd4acef646"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.deb",
+      "size": 23909008,
+      "digest": "sha256:501fe586cddfc6333c371ab16a91502f3607d11f5fe776110b82fe70b188d3ef"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.dmg",
+      "size": 31414860,
+      "digest": "sha256:efac60042299af7e924c2fb0f1139cfee94bce05bd5e073a2e7cbc423af598ab"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.exe",
+      "size": 24356888,
+      "digest": "sha256:109842699ccaf178cacffd6bf33f215e0e6d37fa2f14c708083bef70fe7d7d7a"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.flatpak",
+      "size": 23832376,
+      "digest": "sha256:ff3fb686492596977f2b1b2718364b37a5d95bcb2894e2d3daa42a5185d745f1"
+    },
+    {
+      "name": "rustdesk-1.5.4-aarch64.msi",
+      "size": 24965120,
+      "digest": "sha256:284a34cd94820fe75474612745d25032bcc1ce056edc0ef4d8e626a17052d77c"
+    },
+    {
+      "name": "rustdesk-1.5.4-armv7-sciter.deb",
+      "size": 15309744,
+      "digest": "sha256:90c498a839bfccfb5eb204de639498e4d760ee2ada3e6050b21e9cede95e4c72"
+    },
+    {
+      "name": "rustdesk-1.5.4-armv7-signed.apk",
+      "size": 27730114,
+      "digest": "sha256:15694457fab163c8b0523a076f2b506b9cf0aad1cebc49250f47249c26a52603"
+    },
+    {
+      "name": "rustdesk-1.5.4-riscv64.deb",
+      "size": 26336312,
+      "digest": "sha256:4c1f7fbcda713691813b88342a0899464132f353d840357a53821858df7519e0"
+    },
+    {
+      "name": "rustdesk-1.5.4-universal-signed.apk",
+      "size": 79127294,
+      "digest": "sha256:d64ea53c171a1dc452a44e76603e6b03a4f4cc0639c2d9edba1517fe838d8eeb"
+    },
+    {
+      "name": "rustdesk-1.5.4-unsigned.tar.gz",
+      "size": 269636926,
+      "digest": "sha256:06c44b85b4a7ab83b60a0f91687a4fd38c969bd7e0ec469861f46a167507f325"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86-sciter.exe",
+      "size": 13764120,
+      "digest": "sha256:5601b408dc8a9daedcd576cab65ba824c9ae1d4835d38143827a7b3a1e6b5de1"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64-sciter.deb",
+      "size": 18430328,
+      "digest": "sha256:93fcdf1595d4dc1db8f67c3285f58d56b927b48267386d63bc7e5aecd0f4bd2a"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64-sciter.flatpak",
+      "size": 18270032,
+      "digest": "sha256:3827a10141953a3a450853749d183f610ccb60e891b4470940a2c60c99b006c2"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64-signed.apk",
+      "size": 28856494,
+      "digest": "sha256:420c758a29844ea2449b0eaa630c77ace53cc6903a9e26e7d37b1e88588384a6"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.AppImage",
+      "size": 83802616,
+      "digest": "sha256:447d3f32cd62a0af1c06cc221dea578e44475ae18915cb1a1899ea3cc956e984"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.deb",
+      "size": 25693692,
+      "digest": "sha256:a211bbc1bc90c613fc337d3d93030f0e922a37bb6c53126f3a36a3c678f0a696"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.dmg",
+      "size": 38139810,
+      "digest": "sha256:cfeeefec7576a4a2c2ab1d438edbb83060121c5c35db462de021a938873a0a00"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.exe",
+      "size": 26376216,
+      "digest": "sha256:9661a978cf138453dfffd6db3140fd5a8775a66c98bc676d247db576388673e0"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.flatpak",
+      "size": 25518952,
+      "digest": "sha256:e05df5e18610092403bb155907c43de4a474589c33e4ee5fc3da2757925167e5"
+    },
+    {
+      "name": "rustdesk-1.5.4-x86_64.msi",
+      "size": 26836992,
+      "digest": "sha256:ed73b724f3e35adadf5c8ec424a03fee88729b37b7553379719a50f2b99c65fd"
+    },
+    {
+      "name": "rustdesk-update.json",
+      "size": 2173,
+      "digest": "sha256:883f30f8348a88ecec8d39c30c07b6dfd08dacc4fe120e6779e643dc45162afb"
+    },
+    {
+      "name": "rustdesk-update.json.sig",
+      "size": 174,
+      "digest": "sha256:cacf6ce5ea849177ceb3b384002776165723dec8a1be2d9126a4f161fdba2501"
+    },
+    {
+      "name": "rustdesk.sbom.json",
+      "size": 1857630,
+      "digest": "sha256:8e370e841e320fb95888944dff10a9f6f24f2168b1f76863a50afa37bb801b61"
+    }
+  ]
+}
