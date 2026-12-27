@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
+var updateOnly = flag.Bool("update", false, "upgrade an existing Rev Setup installation")
 var apply = flag.Bool("apply", false, "apply after reading the preview")
 var dryRun = flag.Bool("dry-run", false, "check installed state without writing")
 var rollback = flag.Bool("rollback", false, "restore the previous installation")
@@ -60,6 +62,12 @@ func elevate(id string) error {
 }
 
 func run() error {
+	if *updateOnly {
+		if operation != "setup" || *apply || *dryRun || *verify || *rollback || *directory != "" || *offline || *sid != "" {
+			return errors.New("更新模式仅支持已安装的 RustDeskRev Setup")
+		}
+		*apply = true
+	}
 	if flag.NArg() != 0 || *dryRun && *apply || *rollback && (*directory != "" || *dryRun) || *verify && (*apply || *rollback) {
 		return errors.New("参数冲突")
 	}
@@ -121,6 +129,10 @@ func run() error {
 	}
 	var previous string
 	if last.ID != "" {
+		// A service-initiated update must preserve the original rollback owner.
+		if *updateOnly && id == "S-1-5-18" && last.Owner != "" {
+			id = last.Owner
+		}
 		if last.Owner != id {
 			return errors.New("请使用上次执行升级的账户")
 		}
@@ -167,6 +179,9 @@ func run() error {
 	j.Target, j.Original, existing, err = selectTarget(*directory)
 	if err != nil {
 		return err
+	}
+	if *updateOnly && (!existing || last.ID == "" || !strings.EqualFold(last.Target, j.Target)) {
+		return errors.New("安装记录与更新目标不一致，请手动运行安装包")
 	}
 	if inside(j.Target, dir) || inside(dir, j.Target) {
 		return errors.New("安装路径与恢复目录重叠")

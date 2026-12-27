@@ -193,19 +193,17 @@ fn check_update(manually: bool) -> ResultType<()> {
     if !manually {
         return Ok(());
     }
-    // The upstream feed has no RustDeskRev packages. A saved opt-in must not
-    // replace a separate Rev installation with the upstream Windows client.
-    #[cfg(target_os = "windows")]
-    if crate::get_app_name() == "RustDeskRev" {
-        return Ok(());
-    }
-    #[cfg(target_os = "windows")]
-    let update_msi = crate::platform::is_msi_installed()? && !crate::is_custom_client();
-    #[cfg(not(target_os = "windows"))]
-    let update_msi = false;
     if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {
         return Ok(());
     }
+    if !has_no_active_conns() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    let update_msi = crate::platform::is_msi_installed()?
+        && (!crate::is_custom_client() || crate::get_app_name() == "RustDeskRev");
+    #[cfg(not(target_os = "windows"))]
+    let update_msi = false;
     do_check_software_update()?;
 
     let update_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();
@@ -235,7 +233,9 @@ fn check_update(manually: bool) -> ResultType<()> {
         // We have checked if the `conns` is empty before, but we need to check again.
         // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
         // before the download, but not empty after the download.
-        if has_no_active_conns() {
+        if has_no_active_conns()
+            && (manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE))
+        {
             #[cfg(target_os = "windows")]
             update_new_version(update_msi, version, &file_path, &artifact.sha256);
             #[cfg(target_os = "macos")]
@@ -317,7 +317,9 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                 else {
                     return;
                 };
-                let custom_client_staging_dir = if crate::is_custom_client() {
+                let custom_client_staging_dir = if crate::get_app_name() == "RustDeskRev" {
+                    None
+                } else if crate::is_custom_client() {
                     let custom_client_staging_dir =
                         crate::platform::get_custom_client_staging_dir();
                     if let Err(e) = crate::platform::handle_custom_client_staging_dir_before_update(

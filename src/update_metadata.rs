@@ -11,6 +11,7 @@ use serde_derive::Deserialize;
 use std::sync::OnceLock;
 
 mod artifact;
+pub(crate) mod rev;
 
 #[cfg(target_os = "macos")]
 mod offline;

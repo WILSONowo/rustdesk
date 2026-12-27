@@ -536,7 +536,7 @@ class _GeneralState extends State<_General> {
   Widget other() {
     final incomingOnly = bind.isIncomingOnly();
     final outgoingOnly = bind.isOutgoingOnly();
-    final showAutoUpdate = (isWindows && bind.mainIsInstalled() && appName != 'RustDeskRev') ||
+    final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
     (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
     final children = <Widget>[
       if (!isWeb && isWindows && !incomingOnly)
@@ -605,7 +605,7 @@ class _GeneralState extends State<_General> {
             trailing: const InfoTooltipIcon(tipKey: 'd3d_render_tip'),
           ),
       ],
-      if (!isWeb && !bind.isCustomClient())
+      if (supportsUpdateFeed)
         _OptionCheckBox(
           context,
           'Check for software update on startup',

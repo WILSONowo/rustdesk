@@ -104,6 +104,10 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    if crate::get_app_name() == "RustDeskRev" {
+        use crate::update_metadata::rev;
+        return rev::for_install(update_url, query, &fetch_update_sidecar_bytes(rev::LATEST)?);
+    }
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =
@@ -155,6 +159,9 @@ fn read_limited_response_bytes<R: Read>(
 }
 
 pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
+    if crate::get_app_name() == "RustDeskRev" {
+        return crate::update_metadata::rev::download_path(url);
+    }
     let parsed = url::Url::parse(url).ok()?;
     // Check the raw prefix before Url normalizes default ports.
     if !url.starts_with("https://github.com/")

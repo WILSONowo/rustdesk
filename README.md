@@ -1,6 +1,6 @@
 # RustDeskRev
 
-RustDeskRev 1.0.0 是基于 RustDesk 的远程桌面客户端。MP5.1 R3 提供 Windows x64、Linux x64 和 Android ARM64 版本。
+RustDeskRev 1.0.1 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
 
 ## 开始使用
 
@@ -9,6 +9,8 @@ RustDeskRev 1.0.0 是基于 RustDesk 的远程桌面客户端。MP5.1 R3 提供 
 3. 两端显示就绪后，用设备 ID 发起连接。首次连接尝试直连，网络变化时可切换线路，直连不可用时回退中继。
 
 默认允许自适应线路、TCP 打洞、UDP 打洞、IPv6 P2P、QUIC 中继和备用连接。WebRTC P2P 需手动开启。具体路径受网络和服务端能力影响。
+
+1.0.0 用户请按原安装方式手动升级一次。后续版本可在客户端检查更新，Windows 安装版可开启自动更新。详见[客户端更新](tools/release/UPDATES.zh-CN.md)。
 
 ## 诊断与改进
 
