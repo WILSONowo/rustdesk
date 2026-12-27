@@ -1,0 +1,20 @@
+* text=auto
+third_party/keepawake/** linguist-vendored
+third_party/webrtc-dtls/** linguist-vendored
+/tools/multipath/*.sh text eol=lf
+/tools/multipath/qa.Dockerfile text eol=lf
+
+# Keep source checkout consistent across platforms.
+*.rs text eol=lf
+*.dart text eol=lf
+*.sh text eol=lf
+*.go text eol=lf
+*.vue text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.scss text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf

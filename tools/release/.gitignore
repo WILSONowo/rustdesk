@@ -1,0 +1,4 @@
+embedded/*.zip
+*.syso
+*.exe
+/release

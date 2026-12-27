@@ -1,0 +1,76 @@
+﻿仓库,已有文件,影响路径,必要性与限制
+client,build.rs,Windows 原生构建,从同一个构建时间生成 UTC 字符串，避免以打包时间冒充客户端构建时间。
+client,docs/multipath/BUILD.zh-CN.md,构建说明,记录时间源、安卓构建号及 Linux 包修订，便于复核 R2。
+client,docs/multipath/MP5.1.zh-CN.md,验收记录,区分本次同版本更新与 MP5.1 初版的隔离测试，明确未测场景。
+client,docs/multipath/README.zh-CN.md,交付与恢复说明,区分同版本离线更新、原版迁移、最近一次恢复及新的首次选择。
+client,flutter/lib/common/widgets/rev_notice.dart,桌面与安卓首次诊断通知,用一句说明和两个明确选择取代长段落及重复勾选，保存失败可重试。上传条件未放宽。
+client,flutter/lib/desktop/pages/desktop_home_page.dart,Windows 主界面,真正的较新产品版本仅提示使用 Setup 或 MSI，避免旧按钮直接触发覆盖。
+client,flutter/pubspec.yaml,客户端打包元数据,递增内部构建号以支持 Android 同名同签名升级，产品版本保持 1.0.0。
+client,flutter/test/rev_notice_test.dart,首次选择回归测试,覆盖小屏、拒绝、允许、点击遮罩及保存失败后的重新选择。
+client,src/core_main.rs,Windows 命令行更新,阻止 Rev 从旧的 --update 入口替换已有安装，统一使用原安装渠道。
+client,src/lang/ar.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/az.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/be.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/bg.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/bn.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ca.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/cn.rs,首次诊断通知的语言资源,提供简体中文说明及两个明确的上传选项。
+client,src/lang/cs.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/da.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/de.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/el.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/eo.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/es.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/et.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/eu.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/fa.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/fi.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/fr.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ge.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/gl.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/gu.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/he.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/hi.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/hr.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/hu.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/id.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/it.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ja.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ko.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/kz.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/lt.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/lv.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ml.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/nb.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/nl.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/pl.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/pt_BR.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/pt_PT.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ro.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ru.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sc.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sk.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sl.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sq.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sr.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/sv.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ta.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/template.rs,首次诊断通知的语言资源,登记此次弹窗的三个文案键，保持各语种的键集合一致。
+client,src/lang/th.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/tr.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/tw.rs,首次诊断通知的语言资源,提供繁体中文说明及两个明确的上传选项。
+client,src/lang/uk.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/ur.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lang/vi.rs,首次诊断通知的语言资源,补齐三个新文案键，保留原有翻译。尚未翻译的条目按现有机制回退到英文。
+client,src/lib.rs,Windows 构建信息,让应用使用发布时确定的时间。其他平台的时间来源不变。
+client,src/platform/windows.rs,Windows 内置安装命令,防止旧的安装和静默安装入口覆盖已有 Rev EXE 安装，保留首次安装与 MSI 隔离。
+client,src/ui/index.tis,旧版桌面界面,隐藏 Rev 不适用的上游升级入口，避免绕过版本与安装渠道的限制。本次交付使用 Flutter。
+client,src/ui_interface.rs,Windows 版本判断及升级请求,按产品版本的数字段比较，缺失或无效时不误报。阻止 Rev 调起原版覆盖更新逻辑。
+client,tools/multipath/package_linux.py,DEB 和 RPM 更新,将包修订号升至 2，让包管理器能够识别同产品版本的新包。
+client,tools/multipath/package_msi.py,Windows MSI 生成与验收,将应用版本和原生构建时间写入安装状态表并校验，区别于 MSI 自身的安装版本。
+client,tools/multipath/release_payload.py,Windows 离线打包预检,要求统一的时间源并检查原生 DLL 与打包时间一致，阻止混用旧库。
+client,tools/multipath/test_release_payload.py,发行载荷回归测试,验证正确时间可打包，错误的日期或格式会被拦截。
+client,tools/release/integration_windows.go,Windows 安装及迁移注册表,写入产品版本、正确的数字分段和构建时间，修复旧协议版本残留。
+client,tools/release/integration_windows_test.go,Windows 安装验收测试,检查版本分段和构建日期的写入及错误输入拒绝。
+client,tools/release/main_windows.go,Windows 安装事务,预先处理状态生成错误，避免注册表和文件状态不一致。
+client,tools/release/package.py,常规安装与首发迁移包,将原生库校验过的构建时间一起链接到两个离线安装器。

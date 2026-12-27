@@ -1,0 +1,121 @@
+﻿仓库,已有文件,影响路径,必要性与限制
+client,docs/multipath/BUILD.zh-CN.md,离线构建与版本复现,改用首发迁移器及独立 Setup 并列出管理端和静态服务端的复核方法
+client,docs/multipath/README.zh-CN.md,首次安装与后续升级说明,避免普通更新再次导入原版资料或把现网误接到独立试用卷
+client,flutter/lib/common.dart,界面网络开关的选项值,保证空值按六开一关展示，同时保留显式选择
+client,flutter/lib/consts.dart,界面配置项名称,让通知、诊断选择与底层配置使用相同键
+client,flutter/lib/desktop/pages/desktop_home_page.dart,桌面主页初始化,只对未选择的用户展示诊断说明，避免跳过告知
+client,flutter/lib/desktop/pages/desktop_setting_page.dart,桌面快捷键下方与线路选项,提供诊断问号和撤销入口，网络开关反映实际默认值
+client,flutter/lib/mobile/pages/home_page.dart,移动端首页,在首次使用前展示诊断选择
+client,flutter/lib/mobile/pages/settings_page.dart,手机设置,统一初始化值并允许随时关闭诊断
+client,flutter/lib/models/model.dart,首个画面提交后的界面回调,区分接收视频、解码与提交界面的耗时
+client,flutter/pubspec.yaml,界面和 Android 的发行版本,显示 1.0.0，递增构建号兼容已签名预览版
+client,flutter/windows/runner/Runner.rc,Windows 文件属性,使程序名与产品版本独立于底层协议基线
+client,libs/base/src/config/keys.rs,原生配置键,保持客户端和服务读取同一诊断选择
+client,src/client.rs,连接竞速、信令和安全握手,只把胜出路径的握手数据归给本次会话，记录穿透和阶段耗时
+client,src/client/io_loop.rs,控制端登录、视频、连接结束,区分已连接无画面、异常和主动结束，获取实时流质量
+client,src/common.rs,网络设置解析及代理限制,让未设置的自适应线路生效，WebRTC 显式开启，保留禁用选项
+client,src/core_main.rs,命令行版本与本地就绪检查,提供安装后的 IPC 和 ID 注册检测，显示独立产品版本
+client,src/flutter_ffi.rs,界面回传首帧状态,复用现有桥接传递一次界面回调，避免改协议
+client,src/hbbs_http/sync.rs,账号同步的本机偏好过滤,阻止诊断授权和受控端开关被其他设备的配置同步覆盖
+client,src/ipc.rs,设置进程与本机服务通信,单独确认授权变化，防止陈旧的整表写入恢复上传
+client,src/lang/ar.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/az.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/be.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/bg.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/bn.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ca.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/cn.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/cs.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/da.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/de.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/el.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/en.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/eo.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/es.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/et.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/eu.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/fa.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/fi.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/fr.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ge.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/gl.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/gu.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/he.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/hi.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/hr.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/hu.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/id.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/it.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ja.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ko.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/kz.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/lt.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/lv.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ml.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/nb.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/nl.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/pl.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/pt_BR.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/pt_PT.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ro.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ru.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sc.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sk.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sl.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sq.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sr.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/sv.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ta.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/template.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/th.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/tr.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/tw.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/uk.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/ur.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lang/vi.rs,已有语言资源,登记诊断开关、首启告知和 WebRTC 说明，保证未翻译的语言可回退显示
+client,src/lib.rs,产品版本和诊断模块入口,让安装信息和端侧报告使用同一版本
+client,src/multipath/first_quic.rs,首连 QUIC 统计读取,让质量观察复用已有连接
+client,src/multipath/initial.rs,首连探测,计数真正发出的探测，避免误计失败的本地发送
+client,src/multipath/probe.rs,会话内线路探测,补充后续探测和应答，区分最初和持续选路
+client,src/multipath/route.rs,线路切换与控制回退,记录最初、当前和切换原因，保留已有选路策略
+client,src/platform/windows.rs,现有 Windows 安装与更新,避免自覆盖丢文件，在复制失败时中止后续操作
+client,src/platform/windows/installer_shell.rs,安装源和目标校验,防止路径别名、重叠目录导致源文件被覆盖
+client,src/rendezvous_mediator.rs,被控端 WebRTC 请求,服务端响应也要遵守显式授权及代理限制
+client,src/server.rs,被控端安全连接,建立对端阶段统计，在握手后关联同一会话
+client,src/server/connection.rs,被控端登录与视频通道,按连接区分授权和首帧，避免多会话统计串线
+client,src/server/video_service.rs,采集和编码,判断已连接未出画面的耗时位置，不上传画面本身
+client,src/trusted_devices/config.rs,信任设备配置保存,阻止旧窗口提交其他设置时覆盖更新的诊断拒绝
+client,src/ui_interface.rs,设置读写和显式诊断选择,同步本机服务及前端偏好，拒绝其他配置路径代替用户授权
+client,src/ui_session_interface.rs,控制端会话生命周期,按桌面连接尝试关联首次绘制和退出状态
+client,tools/multipath/package_linux.py,DEB、RPM、AppImage,使用独立版本和包管理器 Epoch，确保预览版可升级
+client,tools/multipath/package_msi.py,MSI 安装表,递增维护版本并保留默认安装位置与升级关系
+client,tools/multipath/qa.py,隔离网络实验,直接比较真实默认值和旧版手动配置，允许记录合法的不同线路赢家
+server,deploy/mp/Dockerfile,信令与中继镜像示例,分离新旧镜像标签，降低覆盖旧恢复点的风险
+server,deploy/mp/README.zh-CN.md,服务端安装说明,把现网原位更新和新建空环境分开，明确静态程序适用情况
+server,deploy/mp/compose.yaml,独立试用项目与镜像,隔离已有预览项目和数据卷
+api,.github/workflows/build.yml,构建工作流,与修复依赖后所需的 Go 版本保持一致，本次未触发 CI
+api,.github/workflows/build_test.yml,测试工作流,避免使用修复前的工具链运行新版测试，本次未触发 CI
+api,.github/workflows/fork-release.yml,发行工作流,后续构建使用相同的安全修复版本，本次未触发发布
+api,Dockerfile.source,账号站源码镜像,使用同时支持更新后依赖和安全修复的编译器
+api,cmd/apimain.go,既有账号库校验与启动,生产模式拒绝空库、错误模式版本和缺失可用管理员，保留两套配置
+api,deploy/nginx.edgeone.conf.example,反向代理模板,限制上报体积，关闭诊断接口缓存及访问日志，不改现网规则
+api,go.mod,后端工具链与运行依赖,消除本次检查发现的 Go 漏洞命中，固定诊断数据库驱动版本
+api,go.sum,依赖校验,验证新版 Go 依赖与构建时一致
+api,http/controller/admin/client_resources.go,管理员资源读写,允许原有正式与备用导入码同时保留
+api,http/http.go,启动、路由、退出,挂载上报及管理员分析入口，诊断存储故障不影响账号使用
+api,http/middleware/logger.go,访问日志过滤,不在应用访问日志留存诊断请求来源和参数
+api,lib/cache/file_test.go,文件缓存测试,满足新版 Go 对测试格式参数的检查，确保回归测试仍可执行
+api,lib/cache/memory_test.go,内存缓存测试,满足新版 Go 测试格式要求，不改变缓存逻辑
+api,lib/cache/simple_cache_test.go,简单缓存测试,满足新版 Go 测试格式要求，不改变缓存逻辑
+api,model/client_resources.go,客户端资源模型,保留已有备用线路字段
+api,resources/version,后台版本显示,区分原有账号 API 与 MP5.1 包
+api,service/client_resources.go,客户端导入码读取、保存,校验两条线路并保护旧表单未提交的备用配置
+api,service/stability_test.go,服务层回归,覆盖旧管理员表单更新时保留备用线路
+web,package-lock.json,前端依赖锁定,可重复安装已审计的依赖
+web,package.json,管理端构建和 HTTP 依赖,升级审计命中的包，避免将已知问题带到分析页
+web,src/components/clientResources.vue,用户首页的导入码,保留现网两条线路入口并分别复制
+web,src/components/connectionGuide.vue,导入说明和步骤编号,保留已有备用线路说明及后续顺序
+web,src/router/index.js,管理路由与导航,增加管理员运行诊断入口
+web,src/utils/i18n/en.json,英文界面,提供诊断菜单名与两条线路说明
+web,src/utils/i18n/zh_CN.json,中文界面,提供诊断菜单名与两条线路说明
+web,src/views/clientResources/index.vue,管理员线路配置,保留主备配置的独立编辑与复制能力

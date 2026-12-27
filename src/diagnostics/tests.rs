@@ -1,0 +1,152 @@
+use super::*;
+use serde_json::Value;
+
+fn trace(viewer: bool) -> Trace {
+    Trace::new(
+        viewer,
+        upload::Generation {
+            process: upload::epoch(),
+            consent: 0,
+        },
+    )
+}
+
+#[test]
+fn unapproved_hosts_do_not_report_and_viewers_have_only_a_category() {
+    let mut host = trace(false);
+    host.finish();
+    assert_eq!(host.report.seq, 0);
+    let mut viewer = trace(true);
+    viewer.finish();
+    assert_eq!(
+        (viewer.report.state, viewer.report.issue),
+        ("failed", "transport")
+    );
+    let mut connected = trace(true);
+    connected.start -= Duration::from_secs(8);
+    connected.report.stages.login = Some(1000);
+    connected.finish();
+    assert_eq!(connected.report.issue, "no_frame");
+}
+
+#[test]
+fn bound_changes_and_reject_raw_labels() {
+    let mut t = trace(true);
+    assert_eq!(route_label("Relay user@test 1234"), "unknown");
+    for _ in 0..40000 {
+        t.path("relay", "fallback");
+        t.path("quic6", "switch");
+    }
+    assert_eq!(t.report.changes.len(), 16);
+    assert_eq!(t.report.switches, u16::MAX);
+    assert!(serde_json::to_vec(&t.report).unwrap().len() < 4096);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn held_winning_relay_retains_its_own_handshake() {
+    CURRENT
+        .scope(RefCell::new(trace(true)), async {
+            let held = contend(async {
+                transport();
+                pair(&[1; 32], &[2; 32]);
+                Ok::<_, ()>(7)
+            })
+            .await
+            .unwrap();
+            let original = CURRENT.with(|t| t.borrow().report.trace.clone());
+            let other = contend(async {
+                transport();
+                pair(&[3; 32], &[4; 32]);
+                Ok::<_, ()>(9)
+            })
+            .await
+            .unwrap();
+            assert_ne!(held.1.trace, other.1.trace);
+            assert_eq!(won(held), 7);
+            assert_eq!(CURRENT.with(|t| t.borrow().report.trace.clone()), original);
+        })
+        .await;
+}
+
+#[test]
+fn clock_cannot_paint_before_decode() {
+    let t = trace(true);
+    t.frame.painted();
+    assert_eq!(t.frame.painted.load(Ordering::Relaxed), 0);
+    t.frame.decoded();
+    t.frame.submitted();
+    t.frame.painted();
+    let first = t.frame.painted.load(Ordering::Relaxed);
+    assert!(first > 0);
+    t.frame.painted();
+    assert_eq!(t.frame.painted.load(Ordering::Relaxed), first);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn paired_scope_first_frame_and_no_raw_data() {
+    let mut rows = vec![];
+    for viewer in [true, false] {
+        let r = CURRENT
+            .scope(RefCell::new(trace(viewer)), async {
+                if viewer {
+                    observed(true, true, true);
+                    offer(true, true, true, false, false);
+                    signal();
+                    probe(false);
+                    probe(true);
+                }
+                transport();
+                pair(&[32; 32], &[42; 32]);
+                connected("QUIC/IPv6");
+                challenge();
+                if viewer {
+                    credentials();
+                }
+                login();
+                login();
+                requested();
+                split();
+                delay(41);
+                delay(65);
+                let f = frame().unwrap();
+                if viewer {
+                    received();
+                    f.decoded();
+                    f.submitted();
+                    f.painted();
+                } else {
+                    capture(Instant::now(), "x11", false, "cpu");
+                    f.encoded(&Default::default());
+                    host_tick();
+                }
+                switched("QUIC relay");
+                fallback();
+                issue("Peer 192.0.2.23 super-sensitive session reset");
+                CURRENT.with(|cell| {
+                    let mut t = cell.borrow_mut();
+                    t.finish();
+                    serde_json::to_value(&t.report).unwrap()
+                })
+            })
+            .await;
+        assert_eq!(r["trace"].as_str().unwrap().len(), 32);
+        assert_eq!(r["issue"], "reset");
+        assert_eq!(r["fallbacks"], 1);
+        assert_eq!(r["switches"], 2);
+        assert_eq!(r["jitter_ms"], 24);
+        assert_eq!(r["seq"], if viewer { 2 } else { 3 });
+        assert_eq!(r["initial"], "quic6");
+        assert_eq!(r["route"], "quic6");
+        assert_eq!(r["attempted"], if viewer { 23 } else { 0 });
+        assert_ne!(r["stages"]["split"], Value::Null);
+        assert_eq!(r["stages"]["encoded"].is_null(), viewer);
+        assert_ne!(r["stages"]["painted"].is_null(), viewer);
+        assert!(!r.to_string().contains("192.0") && !r.to_string().contains("sensitive"));
+        rows.push(r);
+    }
+    assert!(frame().is_none());
+    assert_eq!(rows[0]["trace"], rows[1]["trace"]);
+    if let Ok(path) = std::env::var("REV_TEST_SYNTHETIC_TRACE") {
+        std::fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    }
+}

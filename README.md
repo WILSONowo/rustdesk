@@ -1,0 +1,23 @@
+# RustDeskRev
+
+RustDeskRev 1.0.0 是基于 RustDesk 的远程桌面客户端。MP5.1 R3 提供 Windows x64、Linux x64 和 Android ARM64 版本。
+
+## 开始使用
+
+1. 首次安装选对应平台的安装包。Windows 的 Setup 适合新装和日常更新。只有从原版迁移时才使用 Migration。先备份配置，关闭会话，再按原安装渠道更新。
+2. 在两端的网络设置中导入同一组 ID 服务器、中继和公钥。可选填 API 地址使用账号和通讯录。没有内置的默认 ID 服务器。
+3. 两端显示就绪后，用设备 ID 发起连接。首次连接尝试直连，网络变化时可切换线路，直连不可用时回退中继。
+
+默认允许自适应线路、TCP 打洞、UDP 打洞、IPv6 P2P、QUIC 中继和备用连接。WebRTC P2P 需手动开启。具体路径受网络和服务端能力影响。
+
+## 诊断与改进
+
+配置引导链接与诊断服务使用项目维护者的站点。即使更换自己的 ID 服务器或账号 API，诊断目的地也不会随之改变。首次提示默认勾选，确认允许后才发送。可以在设置中关闭并丢弃待上传数据。
+
+上传内容包括版本、平台、连接阶段、线路变化、帧耗时和错误类别，不上传屏幕内容、密码或原始日志。接收端及网络代理仍能看到请求来源 IP。详见[上传实现](src/diagnostics/upload.rs)和[配置引导](flutter/lib/common/widgets/server_setup_link.dart)。
+
+## 构建
+
+克隆时使用 `git clone --recurse-submodules --branch rev https://github.com/WILSONowo/rustdesk.git`。在仓库根目录执行 `sha256sum -c BRIDGES.sha256` 核对四份随仓库提供的原生桥接文件。使用 Rust 1.90.0、Flutter 3.24.5 和锁定的依赖。不要替换子模块指针。
+
+参阅[各平台构建步骤](docs/multipath/BUILD.zh-CN.md)、[许可原文](LICENCE)和[上游说明](README.upstream.md)。源码基于 [RustDesk](https://github.com/rustdesk/rustdesk)，配套使用 [Rev 服务端](https://github.com/WILSONowo/rustdesk-server/tree/rev)。

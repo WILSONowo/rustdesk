@@ -1,0 +1,698 @@
+//! A fixed-schema, per-attempt desktop trace. No raw strings from a peer,
+//! address, login ID, payload, keyboard input or log line enters a report.
+#[cfg(test)]
+mod tests;
+mod upload;
+pub(crate) use upload::revoke;
+
+use base::config::keys;
+use hbb_common::{config::Config, rand, tokio, Stream};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
+    time::{Duration, Instant},
+};
+
+tokio::task_local! {
+    static CURRENT: RefCell<Trace>;
+    static HANDSHAKE: RefCell<Handshake>;
+}
+
+// A working relay may be held while a second connection is still trying.
+// Keep the winner's timing and pairing code, not the last completion's.
+#[derive(Default)]
+pub(crate) struct Handshake {
+    transport: Option<u32>,
+    secure: Option<u32>,
+    trace: Option<String>,
+}
+pub(crate) async fn contend<T, E>(
+    run: impl Future<Output = Result<T, E>>,
+) -> Result<(T, Handshake), E> {
+    HANDSHAKE
+        .scope(RefCell::new(Handshake::default()), async {
+            let value = run.await?;
+            Ok((value, HANDSHAKE.with(|h| h.take())))
+        })
+        .await
+}
+pub(crate) fn won<T>((value, h): (T, Handshake)) -> T {
+    with(|t| {
+        t.report.stages.transport = h.transport;
+        t.report.stages.secure = h.secure;
+        if let Some(trace) = h.trace {
+            t.report.trace = trace;
+        } else if t.report.stages.secure.is_none() {
+            t.report.trace = format!("{:032x}", rand::random::<u128>());
+        }
+    });
+    value
+}
+
+#[derive(Default, Serialize)]
+struct Stages {
+    observed4: Option<u32>,
+    observed6: Option<u32>,
+    offer: Option<u32>,
+    probed: Option<u32>,
+    replied: Option<u32>,
+    signal: Option<u32>,
+    transport: Option<u32>,
+    secure: Option<u32>,
+    challenge: Option<u32>,
+    credentials: Option<u32>,
+    login: Option<u32>,
+    capture: Option<u32>,
+    encoded: Option<u32>,
+    received: Option<u32>,
+    decoded: Option<u32>,
+    submitted: Option<u32>,
+    painted: Option<u32>,
+    requested: Option<u32>,
+    split: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct Change {
+    ms: u32,
+    path: &'static str,
+    cause: &'static str,
+}
+
+#[derive(Default, Serialize)]
+struct Report {
+    schema: u8,
+    trace: String,
+    role: &'static str,
+    version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    state: &'static str,
+    seq: u32,
+    duration_ms: u32,
+    flags: u16,
+    nat: i32,
+    attempted: u16,
+    probes: u16,
+    replies: u16,
+    offers: u16,
+    responses: u16,
+    initial: &'static str,
+    route: &'static str,
+    changes: Vec<Change>,
+    switches: u16,
+    fallbacks: u16,
+    codec: &'static str,
+    encoder: &'static str,
+    acceleration: &'static str,
+    split_active: bool,
+    capture: &'static str,
+    issue: &'static str,
+    stages: Stages,
+    samples: u32,
+    fps: Option<u32>,
+    kbps: Option<u32>,
+    rtt_ms: Option<u32>,
+    jitter_ms: Option<u32>,
+    loss_permille: Option<u32>,
+    queue_peak: Option<u32>,
+}
+
+struct Trace {
+    start: Instant,
+    generation: upload::Generation,
+    last_upload: Instant,
+    last_sample: Option<Instant>,
+    previous_rtt: Option<u32>,
+    frame: Arc<Frame>,
+    first_reported: bool,
+    fps_sum: u64,
+    kbps_sum: u64,
+    report: Report,
+}
+
+// The decoder and Flutter callback run on different threads. They receive
+// just a clock and three once-only marks, never access to the full trace.
+pub(crate) struct Frame {
+    start: Instant,
+    decoded: AtomicU32,
+    submitted: AtomicU32,
+    painted: AtomicU32,
+    encoded: OnceLock<Encoded>,
+}
+pub(crate) type PaintHandle = Arc<Mutex<Weak<Frame>>>;
+
+#[derive(Clone, Copy)]
+struct Capture {
+    at: Instant,
+    method: &'static str,
+    hardware: bool,
+    acceleration: &'static str,
+}
+
+struct Encoded {
+    capture: Option<Capture>,
+    ms: u32,
+    codec: &'static str,
+}
+
+thread_local! {
+    static SOURCE: Cell<Option<Capture>> = const { Cell::new(None) };
+}
+
+pub(crate) fn capture(
+    at: Instant,
+    method: &'static str,
+    hardware: bool,
+    acceleration: &'static str,
+) {
+    SOURCE.set(Some(Capture {
+        at,
+        method,
+        hardware,
+        acceleration,
+    }));
+}
+
+fn codec_name(codec: scrap::CodecFormat) -> &'static str {
+    use scrap::CodecFormat::*;
+    match codec {
+        VP8 => "vp8",
+        VP9 => "vp9",
+        H264 => "h264",
+        H265 => "h265",
+        AV1 => "av1",
+        Unknown => "unknown",
+    }
+}
+
+impl Frame {
+    pub(crate) fn has_submission(&self) -> bool {
+        self.submitted.load(Ordering::Relaxed) != 0
+    }
+    pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
+        let _ = self.encoded.set(Encoded {
+            capture: SOURCE.get(),
+            ms: elapsed(self.start),
+            codec: codec_name(scrap::CodecFormat::from(frame)),
+        });
+    }
+    fn mark(&self, slot: &AtomicU32) {
+        let _ = slot.compare_exchange(
+            0,
+            elapsed(self.start).max(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+    pub(crate) fn decoded(&self) {
+        self.mark(&self.decoded);
+    }
+    pub(crate) fn submitted(&self) {
+        self.mark(&self.submitted);
+    }
+    pub(crate) fn painted(&self) {
+        if self.decoded.load(Ordering::Relaxed) > 0 {
+            self.mark(&self.painted);
+        }
+    }
+}
+
+fn elapsed(start: Instant) -> u32 {
+    start.elapsed().as_millis().min(u32::MAX as u128) as u32
+}
+
+pub(crate) fn frame() -> Option<Arc<Frame>> {
+    CURRENT.try_with(|t| t.borrow().frame.clone()).ok()
+}
+
+fn with(f: impl FnOnce(&mut Trace)) {
+    let _ = CURRENT.try_with(|t| {
+        let mut t = t.borrow_mut();
+        if t.generation.process == upload::epoch() {
+            f(&mut t)
+        }
+    });
+}
+
+// The full option map may be stale in another settings window. Only this
+// local choice path is allowed to change consent, never a remote policy.
+pub(crate) fn apply_choice(value: &str) -> Option<String> {
+    if value != "N" && value != "Y" {
+        return None;
+    }
+    revoke();
+    let stamp = if value == "Y" {
+        format!("1-{:016x}", rand::random::<u64>())
+    } else {
+        "off".to_owned()
+    };
+    store_choice(value, &stamp);
+    Some(stamp)
+}
+
+pub(crate) fn store_choice(value: &str, stamp: &str) {
+    static CHOICE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = CHOICE_LOCK.lock().unwrap();
+    // Reject reports throughout the transition, even if the app exits.
+    Config::set_option(keys::OPTION_REV_NOTICE.to_owned(), "".into());
+    Config::set_option(keys::OPTION_REV_DIAGNOSTICS.to_owned(), value.into());
+    Config::set_option(keys::OPTION_REV_NOTICE.to_owned(), stamp.into());
+}
+
+pub(crate) fn preserve_choice(options: &mut std::collections::HashMap<String, String>) {
+    for key in [keys::OPTION_REV_DIAGNOSTICS, keys::OPTION_REV_NOTICE] {
+        let value = Config::get_option(key);
+        if value.is_empty() {
+            options.remove(key);
+        } else {
+            options.insert(key.into(), value);
+        }
+    }
+}
+
+fn flags() -> u16 {
+    [
+        Config::get_option(keys::OPTION_ALLOW_ADAPTIVE_VIDEO) != "N",
+        crate::get_tcp_punch_enabled(),
+        crate::get_local_option(keys::OPTION_ENABLE_UDP_PUNCH) != "N",
+        crate::get_local_option(keys::OPTION_ENABLE_IPV6_PUNCH) != "N",
+        Config::get_option(keys::OPTION_ENABLE_QUIC_RELAY) != "N",
+        Config::get_option(keys::OPTION_ENABLE_BACKUP_CONNECTION) != "N",
+        crate::get_local_option(keys::OPTION_ENABLE_WEBRTC) == "Y",
+        Config::is_proxy(),
+        crate::is_udp_disabled(),
+        !Config::get_option("relay-server").is_empty(),
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |bits, (i, b)| bits | (u16::from(b) << i))
+}
+
+pub(crate) async fn watch<T>(viewer: bool, desktop: bool, run: impl Future<Output = T>) -> T {
+    let Some(generation) = desktop.then(upload::begin).flatten() else {
+        return run.await;
+    };
+    let mut trace = Trace::new(viewer, generation);
+    trace.report.flags = flags();
+    trace.report.nat = Config::get_nat_type().clamp(0, 2);
+    CURRENT
+        .scope(RefCell::new(trace), async {
+            let value = run.await;
+            with(|t| t.finish());
+            value
+        })
+        .await
+}
+
+impl Trace {
+    fn new(viewer: bool, generation: upload::Generation) -> Self {
+        let start = Instant::now();
+        Self {
+            start,
+            generation,
+            last_sample: None,
+            last_upload: start,
+            previous_rtt: None,
+            fps_sum: 0,
+            kbps_sum: 0,
+            first_reported: false,
+            frame: Arc::new(Frame {
+                start,
+                decoded: 0.into(),
+                submitted: 0.into(),
+                painted: 0.into(),
+                encoded: OnceLock::new(),
+            }),
+            report: Report {
+                schema: 1,
+                trace: format!("{:032x}", rand::random::<u128>()),
+                role: if viewer { "viewer" } else { "host" },
+                version: crate::PRODUCT_VERSION,
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+                initial: "unknown",
+                route: "unknown",
+                codec: "unknown",
+                encoder: "unknown",
+                acceleration: "unknown",
+                capture: "unknown",
+                ..Default::default()
+            },
+        }
+    }
+
+    fn emit(&mut self, state: &'static str) {
+        if self.report.role == "host" && self.report.stages.login.is_none() {
+            return;
+        }
+        let r = &mut self.report;
+        r.seq = r.seq.saturating_add(1);
+        r.state = state;
+        // The encoder can mark its first frame during this snapshot.
+        let read = |a: &AtomicU32| match a.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(n),
+        };
+        r.stages.decoded = read(&self.frame.decoded);
+        r.stages.submitted = read(&self.frame.submitted);
+        r.stages.painted = read(&self.frame.painted);
+        if let Some(e) = self.frame.encoded.get() {
+            r.stages.encoded = Some(e.ms);
+            r.codec = e.codec;
+            if let Some(c) = e.capture {
+                r.stages.capture =
+                    c.at.checked_duration_since(self.start)
+                        .map(|x| x.as_millis().min(u32::MAX as u128) as u32);
+                r.encoder = if c.hardware { "hardware" } else { "software" };
+                r.capture = c.method;
+                r.acceleration = c.acceleration;
+            }
+        }
+        r.duration_ms = elapsed(self.start).max(1);
+        self.last_upload = Instant::now();
+        upload::submit(r, self.generation);
+    }
+
+    fn finish(&mut self) {
+        let failed = self.report.stages.login.is_none();
+        if failed && self.report.issue.is_empty() {
+            self.report.issue = if self.report.stages.challenge.is_some() {
+                "authorization"
+            } else {
+                "transport"
+            };
+        }
+        if !failed
+            && self.report.issue.is_empty()
+            && self.report.role == "viewer"
+            && self.report.stages.received.is_none()
+            && elapsed(self.start).saturating_sub(self.report.stages.login.unwrap_or_default())
+                >= 5000
+        {
+            self.report.issue = "no_frame";
+        }
+        self.emit(if failed { "failed" } else { "ended" });
+    }
+    fn path(&mut self, path: &'static str, cause: &'static str) {
+        let r = &mut self.report;
+        if path == "unknown" || path == r.route {
+            return;
+        }
+        if r.initial == "unknown" {
+            r.initial = path;
+        } else {
+            r.switches = r.switches.saturating_add(1);
+        }
+        if cause == "fallback" || cause == "backup" {
+            r.fallbacks = r.fallbacks.saturating_add(1)
+        }
+        r.route = path;
+        if r.changes.len() < 16 {
+            r.changes.push(Change {
+                ms: elapsed(self.start),
+                path,
+                cause,
+            });
+        }
+    }
+}
+
+pub(crate) fn observed(v4: bool, v6: bool, quic: bool) {
+    with(|t| {
+        let now = elapsed(t.start);
+        if v4 {
+            t.report.stages.observed4.get_or_insert(now);
+        }
+        if v6 || quic {
+            t.report.stages.observed6.get_or_insert(now);
+        }
+        if quic {
+            t.report.attempted |= 1 << 4;
+        }
+    });
+}
+// Only authenticated MP probes originating in the first-connection race.
+// These are NOT one-for-one with iterations of the hbbs negotiation.
+pub(crate) fn probe(reply: bool) {
+    with(|t| {
+        let r = &mut t.report;
+        if reply {
+            r.replies = r.replies.saturating_add(1);
+            r.stages.replied.get_or_insert(elapsed(t.start));
+        } else {
+            r.probes = r.probes.saturating_add(1);
+            r.stages.probed.get_or_insert(elapsed(t.start));
+        }
+    });
+}
+pub(crate) fn credentials() {
+    with(|t| {
+        t.report.stages.credentials.get_or_insert(elapsed(t.start));
+    });
+}
+pub(crate) fn requested() {
+    with(|t| {
+        t.report.stages.requested.get_or_insert(elapsed(t.start));
+    });
+}
+fn route_label(label: &str) -> &'static str {
+    match label {
+        "QUIC/IPv4" | "Relay + QUIC/IPv4" => "quic4",
+        "QUIC/IPv6" | "Relay + QUIC/IPv6" => "quic6",
+        "TCP" => "tcp4",
+        "UDP" => "udp4",
+        "IPv6" => "udp6",
+        "WebRTC" => "webrtc4",
+        "WebRTC/IPv6" => "webrtc6",
+        "Relay" => "relay",
+        "WebSocket" => "ws",
+        "Relay + QUIC relay" | "QUIC relay" => "quic_relay",
+        "Relay + TLS video" | "alternative TLS relay" => "tls_relay",
+        _ => "unknown",
+    }
+}
+
+pub(crate) fn pair(viewer_ephemeral: &[u8], host_ephemeral: &[u8]) {
+    with(|t| {
+        // Both inputs are freshly generated public values already sent on this
+        // connection. No persistent identity or session key enters the digest.
+        if viewer_ephemeral.len() == 32 && host_ephemeral.len() == 32 {
+            let digest = Sha256::new()
+                .chain_update(b"rev/attempt/v1")
+                .chain_update(viewer_ephemeral)
+                .chain_update(host_ephemeral)
+                .finalize();
+            t.report.trace = digest[..16]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+        }
+        t.report.stages.secure = Some(elapsed(t.start));
+        let _ = HANDSHAKE.try_with(|h| {
+            let mut h = h.borrow_mut();
+            h.secure = t.report.stages.secure;
+            h.trace = Some(t.report.trace.clone());
+        });
+    });
+}
+
+pub(crate) fn offer(tcp: bool, udp: bool, v6: bool, webrtc: bool, force: bool) {
+    with(|t| {
+        let r = &mut t.report;
+        r.stages.offer.get_or_insert(elapsed(t.start));
+        r.offers = r.offers.saturating_add(1);
+        r.attempted |= u16::from(tcp)
+            | (u16::from(udp) << 1)
+            | (u16::from(v6) << 2)
+            | (u16::from(webrtc) << 3);
+        r.flags |= u16::from(force) << 10;
+    });
+}
+
+pub(crate) fn signal() {
+    with(|t| {
+        t.report.responses = t.report.responses.saturating_add(1);
+        t.report.stages.signal.get_or_insert(elapsed(t.start));
+    });
+}
+pub(crate) fn transport() {
+    with(|t| {
+        if t.report.stages.secure.take().is_some() {
+            t.report.trace = format!("{:032x}", rand::random::<u128>());
+        }
+        t.report.stages.transport = Some(elapsed(t.start));
+        let _ = HANDSHAKE.try_with(|h| {
+            h.replace(Handshake {
+                transport: t.report.stages.transport,
+                ..Default::default()
+            })
+        });
+    });
+}
+pub(crate) fn connected(label: &str) {
+    with(|t| t.path(route_label(label), "initial"));
+}
+pub(crate) fn challenge() {
+    with(|t| {
+        t.report.stages.challenge.get_or_insert(elapsed(t.start));
+    });
+}
+pub(crate) fn login() {
+    with(|t| {
+        if t.report.stages.login.is_none() {
+            t.report.stages.login = Some(elapsed(t.start));
+            t.report.issue = "";
+            t.emit("connected");
+        }
+    });
+}
+pub(crate) fn received() {
+    with(|t| {
+        t.report.stages.received.get_or_insert(elapsed(t.start));
+    });
+}
+pub(crate) fn split() {
+    with(|t| {
+        t.report.split_active = true;
+        t.report.stages.split.get_or_insert(elapsed(t.start));
+    });
+}
+pub(crate) fn switched(label: &str) {
+    with(|t| {
+        t.report.split_active = true;
+        t.report.stages.split.get_or_insert(elapsed(t.start));
+        t.path(route_label(label), "switch");
+    });
+}
+pub(crate) fn fallback() {
+    with(|t| {
+        t.report.split_active = false;
+        t.path(t.report.initial, "fallback");
+    });
+}
+pub(crate) fn backup(label: &str) {
+    with(|t| {
+        let old = t.report.fallbacks;
+        t.path(route_label(label), "backup");
+        t.report.fallbacks = old.saturating_add(1);
+    });
+}
+pub(crate) fn issue(error: &str) {
+    with(|t| {
+        let err = error
+            .get(..error.len().min(512))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        t.report.issue = if err.contains("timeout")
+            || err.contains("timed out")
+            || err.contains("elapsed")
+        {
+            "timeout"
+        } else if err.contains("secure")
+            || err.contains("handshake")
+            || err.contains("key mismatch")
+        {
+            "handshake"
+        } else if err.contains("offline") || err.contains("does not exist") {
+            "offline"
+        } else if err.contains("password") || err.contains("permission") || err.contains("authoriz")
+        {
+            "authorization"
+        } else if err.contains("reset") || err.contains("closed") {
+            "reset"
+        } else if err.contains("cancel") {
+            "canceled"
+        } else if err.contains("rendezvous") {
+            "signal"
+        } else {
+            "transport"
+        };
+    });
+}
+
+pub(crate) fn delay(value: u32) {
+    with(|t| {
+        let rtt = value.min(60_000);
+        if let Some(last) = t.previous_rtt.replace(rtt) {
+            let delta = last.abs_diff(rtt);
+            t.report.jitter_ms = Some((t.report.jitter_ms.unwrap_or(delta) * 3 + delta) / 4);
+        }
+        t.report.rtt_ms = Some(rtt);
+    });
+}
+
+pub(crate) fn cancel_pending() {
+    with(|t| {
+        if t.report.stages.login.is_none() {
+            t.report.issue = "canceled"
+        }
+    });
+}
+pub(crate) fn host_tick() {
+    with(|t| {
+        if t.report.stages.login.is_none() {
+            return;
+        }
+        if !t.first_reported && t.frame.encoded.get().is_some() {
+            t.first_reported = true;
+            t.emit("frame");
+        }
+        if t.last_upload.elapsed() >= Duration::from_secs(60) {
+            t.emit("sample")
+        }
+    });
+}
+
+pub(crate) fn video(
+    fps: u32,
+    bytes_per_second: usize,
+    queue: impl FnOnce() -> usize,
+    codec: scrap::CodecFormat,
+    stream: &Stream,
+) {
+    with(|t| {
+        if t.report.stages.login.is_none() {
+            return;
+        }
+        if !t.first_reported && t.frame.submitted.load(Ordering::Relaxed) != 0 {
+            t.first_reported = true;
+            t.emit("frame");
+        }
+        if t.last_sample
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        t.last_sample = Some(Instant::now());
+        let r = &mut t.report;
+        r.samples = r.samples.saturating_add(1);
+        t.fps_sum += u64::from(fps.min(1000));
+        t.kbps_sum += (bytes_per_second as u64 / 125).min(10_000_000);
+        r.fps = Some((t.fps_sum / u64::from(r.samples)) as u32);
+        r.kbps = Some((t.kbps_sum / u64::from(r.samples)) as u32);
+        r.queue_peak = Some(
+            r.queue_peak
+                .unwrap_or_default()
+                .max(queue().min(65535) as u32),
+        );
+        r.codec = codec_name(codec);
+        if let Some(conn) = crate::multipath::first_quic::connection(stream) {
+            let stats = conn.stats().path;
+            if stats.sent_packets > 0 {
+                r.loss_permille = Some(
+                    (stats.lost_packets.saturating_mul(1000) / stats.sent_packets).min(1000) as u32,
+                );
+            }
+        }
+        if t.last_upload.elapsed() >= Duration::from_secs(60) {
+            t.emit("sample")
+        }
+    });
+}

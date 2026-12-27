@@ -1,0 +1,64 @@
+[package]
+name = "webrtc-dtls"
+version = "0.12.0"
+authors = ["Rain Liu <yuliu@webrtc.rs>"]
+edition = "2021"
+description = "A pure Rust implementation of DTLS"
+license = "MIT OR Apache-2.0"
+documentation = "https://docs.rs/webrtc-dtls"
+homepage = "https://webrtc.rs"
+repository = "https://github.com/webrtc-rs/webrtc/tree/master/dtls"
+
+[dependencies]
+util = { version = "0.11.0", git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b", package = "webrtc-util", default-features = false, features = ["conn"] }
+
+byteorder = "1"
+rand_core = "0.6"
+hkdf = "0.12"
+p256 = { version = "0.14", features = ["default", "ecdh", "ecdsa", "getrandom"] }
+p384 = { version = "0.14", features = ["ecdh","getrandom"] }
+rand = "0.8"
+hmac = "0.12"
+sec1 = { version = "0.8", features = ["std"] }
+sha1 = "0.10"
+sha2 = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["block-padding", "alloc"] }
+aes-gcm = "0.10"
+ccm = "0.5"
+tokio = { version = "1.32.0", features = [
+    "fs",
+    "io-util",
+    "io-std",
+    "macros",
+    "net",
+    "parking_lot",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+async-trait = "0.1"
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
+x509-parser = "0.16"
+der-parser = "9.0"
+rcgen = "0.13"
+ring = "0.17.14"
+rustls = { version = "0.23.27", default-features = false, features = ["std", "ring"] }
+bincode = "1"
+serde = { version = "1", features = ["derive"] }
+subtle = "2"
+log = "0.4"
+thiserror = "1"
+pem = { version = "3", optional = true }
+portable-atomic = "1.6"
+
+[dev-dependencies]
+tokio-test = "0.4"
+env_logger = "0.11.3"
+chrono = "0.4.28"
+clap = "3"
+hub = { path = "examples/hub" }
+
+[features]
+pem = ["dep:pem"]
