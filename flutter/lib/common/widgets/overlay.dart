@@ -596,6 +596,8 @@ class QualityMonitor extends StatelessWidget {
                     children: [
                       _row("Speed", qualityMonitorModel.data.speed ?? '-'),
                       _row("FPS", qualityMonitorModel.data.fps ?? '-'),
+                      if (qualityMonitorModel.data.game != null)
+                        _row(translate("Game streaming"), qualityMonitorModel.data.game),
                       // let delay be 0 if fps is 0
                       _row(
                           "Delay",

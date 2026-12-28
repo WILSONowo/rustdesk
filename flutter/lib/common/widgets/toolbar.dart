@@ -855,9 +855,16 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
     BuildContext context, String id, FFI ffi) async {
   final sid = ffi.sessionId;
   final desktop = ffi.connType == ConnType.defaultConn;
-  final game = desktop &&
+  final preferred = desktop &&
       await bind.sessionGetFlutterOption(sessionId: sid, k: 'stream-profile') ==
           'game';
+  final status = preferred
+      ? await bind.sessionGetOption(sessionId: sid, arg: 'game-status') ?? ''
+      : '';
+  final game = preferred && status.contains(' FPS');
+  final capped = preferred &&
+      (int.tryParse(await bind.sessionGetFlutterOption(
+              sessionId: sid, k: 'game-cap') ?? '') ?? 0) > 0;
   final groupValue = game
       ? 'game'
       : await bind.sessionGetImageQuality(sessionId: sid) ?? '';
@@ -867,45 +874,7 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
       await bind.sessionSetFlutterOption(
           sessionId: sid, k: 'stream-profile', v: value == 'game' ? 'game' : '');
     }
-    if (value == 'game') {
-      final current = await bind.sessionGetFlutterOption(
-          sessionId: sid, k: 'game-cap');
-      const caps = [0, 4000, 6000, 8000, 10000, 15000, 20000];
-      int cap = int.tryParse(current ?? '') ?? 0;
-      if (!caps.contains(cap)) cap = 0;
-      final status = await bind.sessionGetOption(
-          sessionId: sid, arg: 'game-status') ?? '';
-      final info = <String, String>{
-        'unsupported': 'Game streaming unavailable',
-        'off-6': 'Game session requirements',
-        'off-7': 'Game encoder unavailable',
-        'off-8': 'Game encoder unavailable',
-        'timeout': 'Game streaming timed out',
-        'pending': 'Waiting for confirmation',
-        '': 'Waiting for confirmation',
-      };
-      msgBoxCommon(ffi.dialogManager, 'Game streaming',
-          Column(mainAxisSize: MainAxisSize.min, children: [
-        Text(translate('game-stream-tip')),
-        const SizedBox(height: 8),
-        Text(info.containsKey(status) ? translate(info[status]!) : status),
-        const SizedBox(height: 8),
-        Text(translate('Video bitrate limit')),
-        StatefulBuilder(builder: (_, update) => DropdownButton<int>(
-          value: cap,
-          items: [for (final n in caps) DropdownMenuItem(
-            value: n, child: Text(n == 0 ? translate('Auto') : '${n ~/ 1000} Mbps'))],
-          onChanged: (n) { if (n != null) update(() => cap = n); },
-        )),
-      ]), [
-        dialogButton('OK', onPressed: () async {
-          await bind.sessionSetFlutterOption(
-              sessionId: sid, k: 'game-cap', v: cap.toString());
-          ffi.dialogManager.dismissAll();
-        }),
-      ]);
-      return;
-    }
+    if (value == 'game') return;
     await bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: value);
   }
 
@@ -928,6 +897,23 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
         groupValue: groupValue,
         onChanged: onChanged,
         actionId: kShortcutActionImageQualityLow),
+    if (desktop)
+      TRadioMenu<String>(
+        child: optionHelpLabel('Game streaming', 'game-stream-tip'),
+        value: 'game',
+        groupValue: groupValue,
+        onChanged: onChanged,
+      ),
+    if (capped)
+      TRadioMenu<String>(
+        child: Text("${translate('Video bitrate limit')} · ${translate('Auto')}"),
+        value: 'auto-game-cap',
+        groupValue: groupValue,
+        onChanged: (_) async {
+          await bind.sessionSetFlutterOption(
+              sessionId: sid, k: 'game-cap', v: '');
+        },
+      ),
     TRadioMenu<String>(
       child: Text(translate('Custom')),
       value: kRemoteImageQualityCustom,
@@ -937,13 +923,6 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
         customImageQualityDialog(ffi.sessionId, id, ffi);
       },
     ),
-    if (desktop)
-      TRadioMenu<String>(
-        child: optionHelpLabel('Game streaming', 'game-stream-tip'),
-        value: 'game',
-        groupValue: groupValue,
-        onChanged: onChanged,
-      ),
   ], ownedActionIds: _kToolbarImageQualityActionIds);
 }
 

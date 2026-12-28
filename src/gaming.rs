@@ -203,3 +203,23 @@ mod tests {
         assert_eq!(tx.take().frames, 0);
     }
 }
+
+// Only validated paths are enabled without an explicit local device opt-in.
+// A remote profile request cannot opt a host into a trial encoder.
+pub fn host_enabled() -> bool {
+    cfg!(windows) ||
+        (cfg!(any(target_os = "linux", target_os = "android"))
+            && hbb_common::config::Config::get_option("game-hardware-trial") == "Y")
+}
+
+pub fn encoder_enabled(backend: u32, trial: bool) -> bool {
+    matches!(backend, 1 | 2) || (trial && matches!(backend, 3..=8))
+}
+
+#[test]
+fn mp63_hardware_gate() {
+    for b in 0..=10 {
+        assert_eq!(encoder_enabled(b, false), b == 1 || b == 2);
+        assert_eq!(encoder_enabled(b, true), (1..=8).contains(&b));
+    }
+}

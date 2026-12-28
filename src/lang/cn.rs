@@ -1,14 +1,14 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
-        ("Game streaming", "游戏串流"),
+        ("Game streaming", "游戏模式"),
         ("Video bitrate limit", "视频码率上限"),
         ("Game streaming unavailable", "对端暂不支持游戏串流，已沿用原画质。"),
         ("Game session requirements", "请使用单人单屏连接并开启自适应码率，录制时沿用原画质。"),
         ("Game encoder unavailable", "当前编码器暂不支持，已沿用原画质。"),
         ("Game streaming timed out", "等待确认超时，已恢复原画质。"),
         ("Waiting for confirmation", "正在等待对端确认"),
-        ("game-stream-tip", "优先保持操作流畅，按网络状况调节画质，最高 60 FPS。仅对这台设备生效。当前支持 Windows 单屏 QSV H.264，最高 1080p。"),
+        ("game-stream-tip", "优先保持操作流畅，根据网络状况自动调节画质，最高 60 FPS。仅对当前设备生效。"),
         ("Status", "状态"),
         ("Your Desktop", "你的桌面"),
         ("desk_tip", "你的桌面可以通过下面的 ID 和密码访问。"),

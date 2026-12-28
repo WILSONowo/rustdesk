@@ -405,6 +405,14 @@ pub fn session_get_flutter_option(session_id: SessionID, k: String) -> Option<St
 
 pub fn session_set_flutter_option(session_id: SessionID, k: String, v: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        if k == "stream-profile" {
+            let mut lc = session.lc.write().unwrap();
+            lc.game_retry = v == "game";
+            if lc.get_ui_flutter(&k) != v {
+                lc.save_ui_flutter(k, v);
+            }
+            return;
+        }
         if k == "game-paused" {
             session.lc.write().unwrap().game_paused = v=="Y";
             return;

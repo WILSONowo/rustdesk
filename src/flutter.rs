@@ -719,6 +719,7 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event(
             "update_quality_status",
             &[
+                ("game", &status.game.unwrap_or_default()),
                 ("speed", &status.speed.map_or(NULL, |it| it)),
                 (
                     "fps",

@@ -145,6 +145,8 @@ struct Window {
     #[serde(skip_serializing_if = "Option::is_none")]
     pipeline: Option<Pipeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    playback: Option<Playback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     game: Option<GameSummary>,
     ms: u32,
     path: &'static str,
@@ -181,9 +183,14 @@ impl Trace {
         if force && self.pending.fps.is_none() && self.pending.ceiling.is_none() { return; }
         let mut w = std::mem::take(&mut self.pending);
         w.ms = now;
-        #[cfg(windows)]
         if let Ok(mut samples) = self.frame.pipeline.try_lock() {
             w.pipeline = std::mem::take(&mut *samples).finish();
+        }
+        if self.report.role == "viewer" {
+            let mut v = self.frame.playback.lock().unwrap();
+            let mode = v.mode;
+            w.playback = Some(std::mem::take(&mut *v));
+            v.mode = mode;
         }
         self.window_ms = now;
         w.path = self.report.route;
@@ -246,7 +253,7 @@ pub(crate) struct Frame {
     decoded: AtomicU32,
     submitted: AtomicU32,
     painted: AtomicU32,
-    #[cfg(windows)]
+    playback: Mutex<Playback>,
     pipeline: Mutex<Samples>,
     encoded: OnceLock<Encoded>,
 }
@@ -272,7 +279,6 @@ struct Pipeline {
     tails_ms: [[u32;3];3],
 }
 
-#[cfg(any(windows, test))]
 #[derive(Default)]
 struct Samples {
     last: Option<(&'static str, &'static str)>,
@@ -282,7 +288,6 @@ struct Samples {
     hist: [crate::gaming::Histogram;3],
 }
 
-#[cfg(any(windows, test))]
 impl Samples {
     fn push(&mut self, method: &'static str, accel: &'static str, costs: [u32; 3]) {
         if self.frames >= 65535 { return; }
@@ -305,22 +310,19 @@ impl Samples {
     }
 }
 
-#[cfg(windows)]
 thread_local! {
     static COSTS: Cell<Option<[u32; 3]>> = const { Cell::new(None) };
 }
 
-#[cfg(windows)]
 pub(crate) fn sampled_frame(gdi: bool, grab: Duration, convert: Duration) {
     if let Some(mut c) = SOURCE.get() {
-        c.method = if gdi { "gdi" } else { "dxgi" };
+        if cfg!(windows) { c.method = if gdi { "gdi" } else { "dxgi" }; }
         SOURCE.set(Some(c));
         COSTS.set(Some([grab.as_micros().min(10_000_000) as u32,
             convert.as_micros().min(10_000_000) as u32, 0]));
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn encoded_cost(cost: Duration) {
     if let Some(mut sample) = COSTS.get() {
         sample[2] = cost.as_micros().min(10_000_000) as u32;
@@ -333,7 +335,6 @@ pub(crate) fn local_timing_enabled() -> bool {
     upload::begin().is_some()
 }
 
-#[cfg(windows)]
 pub(crate) fn clear_cost() {
     COSTS.set(None);
 }
@@ -374,12 +375,46 @@ fn codec_name(codec: scrap::CodecFormat) -> &'static str {
     }
 }
 
+#[derive(Serialize)]
+struct Playback {
+    received: u32,
+    decoded: u32,
+    submitted: u32,
+    skipped: u32,
+    mode: &'static str,
+}
+impl Default for Playback {
+    fn default() -> Self {
+        Self { received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
+    }
+}
+
+pub(crate) fn playback_mode(label: &str) {
+    with(|t| t.frame.playback.lock().unwrap().mode = match label {
+        "" => "standard",
+        "pending" => "pending",
+        "unsupported" => "unsupported",
+        "timeout" => "timeout",
+        "off-6" => "session",
+        "off-7" | "off-8" => "encoder",
+        s if s.contains(" FPS") => "game",
+        _ => "fallback",
+    });
+}
+
 impl Frame {
+    pub(crate) fn playback_result(&self, submitted: bool, skipped: bool) {
+        let mut v = self.playback.lock().unwrap();
+        if v.decoded < 1_000_000 {
+            v.decoded += 1;
+            if submitted { v.submitted += 1; }
+            else if skipped { v.skipped += 1; }
+        }
+    }
     pub(crate) fn has_submission(&self) -> bool {
         self.submitted.load(Ordering::Relaxed) != 0
     }
     pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
-        #[cfg(windows)]
         if let (Some(c), Some(cost)) = (SOURCE.get(), COSTS.get()) {
             if let Ok(mut samples) = self.pipeline.try_lock() {
                 samples.push(c.method, c.acceleration, cost);
@@ -520,7 +555,7 @@ impl Trace {
                 decoded: 0.into(),
                 submitted: 0.into(),
                 painted: 0.into(),
-                #[cfg(windows)]
+                playback: Mutex::default(),
                 pipeline: Mutex::default(),
                 encoded: OnceLock::new(),
             }),
@@ -758,6 +793,10 @@ pub(crate) fn login() {
 pub(crate) fn received() {
     with(|t| {
         let now = elapsed(t.start);
+        {
+            let mut v = t.frame.playback.lock().unwrap();
+            v.received = (v.received + 1).min(1_000_000);
+        }
         if let Some(last) = t.last_frame.replace(now) {
             let gap = now.saturating_sub(last);
             t.pending.max_gap = Some(t.pending.max_gap.unwrap_or(0).max(gap));

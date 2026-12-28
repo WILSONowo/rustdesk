@@ -230,13 +230,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.chatModel.onVoiceCallClosed("End connection");
   }
 
+  bool _videoSuspended = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
       bind.sessionSetFlutterOption(sessionId: gFFI.sessionId,
           k: 'game-paused', v: state == AppLifecycleState.paused ? 'Y' : '');
     }
+    if (state == AppLifecycleState.paused && !_videoSuspended) {
+      _videoSuspended = true;
+      inputModel.enterOrLeave(false);
+    }
     if (state == AppLifecycleState.resumed) {
+      if (_videoSuspended) {
+        _videoSuspended = false;
+        final pi = gFFI.ffiModel.pi;
+        if (mounted && pi.displays.isNotEmpty) {
+          inputModel.enterOrLeave(true);
+          sessionRefreshVideo(gFFI.sessionId, pi);
+        }
+      }
       trySyncClipboard();
     }
   }

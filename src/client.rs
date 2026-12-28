@@ -2955,6 +2955,7 @@ struct ConnToken {
 #[derive(Default)]
 pub struct LoginConfigHandler {
     pub game_status: String,
+    pub game_retry: bool,
     pub game_paused: bool,
     id: String,
     pub conn_type: ConnType,
@@ -4119,6 +4120,24 @@ pub type MediaSender = mpsc::Sender<MediaData>;
 /// # Arguments
 ///
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
+// Decode the full reference chain, but avoid submitting superseded surfaces.
+// Keep a bounded presentation interval and always submit refresh/key frames.
+fn superseded(depth: usize, protected: bool, since: Option<Duration>) -> bool {
+    !protected && depth >= 2 && since.is_some_and(|age| age < Duration::from_millis(16))
+}
+
+#[test]
+fn mp63_preserve_refresh_and_bound_catchup() {
+    assert!(!superseded(20, false, None));
+    for depth in 0..=60 {
+        for age in 0..=40 {
+            let dt = Some(Duration::from_millis(age));
+            assert!(!superseded(depth, true, dt));
+            assert_eq!(superseded(depth, false, dt), depth >= 2 && age < 16);
+        }
+    }
+}
+
 pub fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
@@ -4129,7 +4148,7 @@ pub fn start_video_thread<F, T>(
     discard_queue: Arc<RwLock<bool>>,
     video_callback: F,
 ) where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, bool) + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -4144,6 +4163,7 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
+        let mut last_submit: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -4185,13 +4205,18 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            let protected = format_changed || is_view_camera || crate::gaming::payload(&vf).1;
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
+                                    let skip = superseded(video_queue.read().unwrap().len(), protected,
+                                        last_submit.map(|t| t.elapsed()));
+                                    if !skip { last_submit = Some(std::time::Instant::now()); }
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
                                         handler.texture.texture,
                                         pixelbuffer,
+                                        skip,
                                     );
 
                                     // chroma

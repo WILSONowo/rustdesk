@@ -174,7 +174,14 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn game_backend(&self) -> u32 {
-        if cfg!(windows) && self.config.name == "h264_qsv" { 1 } else { 0 }
+        match self.config.name.as_str() {
+            "h264_qsv" if cfg!(windows) => 1,
+            "h264_nvenc" if cfg!(any(windows, target_os = "linux")) => 3,
+            "h264_amf" if cfg!(windows) => 4,
+            "h264_vaapi" if cfg!(target_os = "linux") => 5,
+            "h264_mediacodec" if cfg!(target_os = "android") => 6,
+            _ => 0,
+        }
     }
 
     fn set_game_rate(&mut self, kbps: u32) -> ResultType<()> {

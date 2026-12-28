@@ -1,5 +1,11 @@
 # RustDesk Guide
 
+## RustDeskRev platform coverage
+
+Plan each feature for Windows x64, Linux x64 and Android ARM64 together. Check both controlling and controlled roles where applicable. Prefer shared logic and check both desktop and mobile entry points. For platform-specific behavior, record what differs and why.
+
+Report functional changes, package generation and device tests separately for each platform. Follow the upstream update experience on each platform with the Rev signed feed. See [update and upgrade checks](tools/release/UPDATES.zh-CN.md).
+
 ## Project Layout
 
 ### Directory Structure

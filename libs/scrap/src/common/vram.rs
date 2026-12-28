@@ -164,7 +164,15 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn game_backend(&self) -> u32 {
-        if cfg!(windows) && self.ctx.f.vendor == Driver::MFX && self.ctx.f.driver == Driver::FFMPEG && self.ctx.f.data_format == DataFormat::H264 { 2 } else { 0 }
+        if !cfg!(windows) || self.ctx.f.driver != Driver::FFMPEG || self.ctx.f.data_format != DataFormat::H264 {
+            return 0;
+        }
+        match &self.ctx.f.vendor {
+            Driver::MFX => 2,
+            Driver::NV => 7,
+            Driver::AMF => 8,
+            _ => 0,
+        }
     }
 
     fn set_game_rate(&mut self, kbps: u32) -> ResultType<()> {

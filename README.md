@@ -2,7 +2,7 @@
 
 RustDeskRev 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
 
-[1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
+[1.0.7 画质与连接诊断](docs/multipath/1.0.7-release.zh-CN.md) · [1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
 
 ## 开始使用
 
@@ -32,7 +32,7 @@ Windows 默认允许在有默认路由的物理网卡上尝试 QUIC 直连，可
 
 ## 游戏串流
 
-在连接工具栏的画质菜单中选择“游戏串流”，可为当前设备设置视频码率上限。恢复原画质即可退出。建议两端均使用 1.0.5 或更高版本，被控端开启自适应码率并选择 H.264。当前仅 Windows 单人单屏、最高 1080p 的 Intel QSV H.264 可接管码率。编码器、录制或显示条件不满足时将沿用原画质。60 FPS 为上限，实际输出受内容、网络与设备影响。
+在连接工具栏的画质菜单中选择“游戏模式”，客户端会记住当前设备的偏好并自动协商。旧版设置过码率上限的设备可恢复自动调节。连接质量面板显示协商状态、目标帧率和码率预算。默认支持 Windows 被控端的 Intel QSV H.264，需单人单屏、开启自适应码率且未录制，最高 1080p60。条件不满足时沿用原画质。
 
 ## Windows 隐私模式与升级
 

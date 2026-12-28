@@ -2310,7 +2310,7 @@ impl Connection<'_> {
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
-            game_stream_v1: cfg!(windows) && self.authed_conn_type()==Some(AuthConnType::Remote) && Config::get_option("enable-game-stream")!="N",
+            game_stream_v1: crate::gaming::host_enabled() && self.authed_conn_type()==Some(AuthConnType::Remote) && Config::get_option("enable-game-stream")!="N",
             media_route_v1: self.media.enabled() && self.authed_conn_type() == Some(AuthConnType::Remote),
             primary_frames_v1: self.authed_conn_type() == Some(AuthConnType::Remote)
                 && self.media.bind_primary(&self.stream),
@@ -3460,7 +3460,7 @@ impl Connection<'_> {
             }
             match msg.union {
                 Some(message::Union::GameStream(m)) => {
-                    if cfg!(windows) && self.authed_conn_type()==Some(AuthConnType::Remote) {
+                    if crate::gaming::host_enabled() && self.authed_conn_type()==Some(AuthConnType::Remote) {
                         let id=self.inner.id;
                         let enabled=Config::get_option("enable-game-stream")!="N";
                         let reply={

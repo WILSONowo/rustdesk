@@ -56,6 +56,7 @@ pub struct Host {
     pub reason: u32,
 }
 pub struct Active {
+    pub backend: u32,
     pub id: i32,
     pub display: usize,
     pub gen: u64,
@@ -147,7 +148,7 @@ impl Active {
             && w.frames >= 3
             && self.applied > 0
             && self.output > self.applied * 12 / 10
-            && (self.queue > 12 || w.blocked >= 50)
+            && (self.backend > 2 || self.queue > 12 || w.blocked >= 50)
         {
             self.overshoot = self.overshoot.saturating_add(elapsed as u32);
         } else {
@@ -247,6 +248,7 @@ impl Guard {
                     {
                         tx.reset();
                         let a = Active {
+                            backend: o.backend,
                             id,
                             display,
                             gen: next_gen(),
@@ -329,6 +331,13 @@ pub struct Viewer {
     window: Option<Instant>,
 }
 impl Viewer {
+    // Retry only a completed rejection. Never restart an active or pending request.
+    pub fn retry(&mut self) {
+        if self.gen == 0 && self.waiting.is_none() {
+            self.selected = None;
+        }
+    }
+
     fn stop(&mut self) -> Option<Message> {
         self.gen = 0;
         self.waiting = None;
@@ -484,6 +493,26 @@ mod tests {
         g.handle(&mut h, true, 1, 0, &tx, get(stop));
         assert!(h.active.is_none());
     }
+    #[test]
+    fn mp63_retry_preserves_generation_and_rejects_stale_reply() {
+        let mut v = Viewer::default();
+        v.capable = true;
+        let want = Some((0, 0));
+        let request = get(v.tick(want, None).unwrap());
+        v.retry();
+        assert!(v.tick(want, None).is_none());
+        let mut h = Host::default();
+        let stale = Guard::default().handle(&mut h,false,1,0,&Tx::default(),request).unwrap();
+        v.status(get(stale.clone()));
+        assert!(v.tick(want,None).is_none());
+        v.retry();
+        assert!(v.tick(want,None).is_some());
+        v.status(get(stale));
+        assert_eq!(v.label,"pending");
+        assert!(v.tick(None,None).is_some());
+        assert!(v.label.is_empty());
+    }
+
     #[test]
     fn mp62_feedback_bounds() {
         let mut f = GameFeedback {

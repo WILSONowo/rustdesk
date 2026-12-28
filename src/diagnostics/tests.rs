@@ -184,3 +184,21 @@ fn mp61_capture_tracks_changes_per_window() {
     assert_eq!((p.method, p.accel, p.frames, p.changes), ("gdi", "qsv", 2, 1));
     assert_eq!((p.grab_us, p.convert_us, p.encode_us), (100, 10, 5_000_050));
 }
+
+#[test]
+fn playback_only_counts_decoded_frames_in_their_window() {
+    let mut t = trace(true);
+    t.report.stages.login = Some(1);
+    t.start -= Duration::from_secs(12);
+    t.frame.playback_result(true, false);
+    t.frame.playback_result(false, true);
+    t.window(false);
+    let v = t.report.detail.windows[0].playback.as_ref().unwrap();
+    assert_eq!((v.decoded, v.submitted, v.skipped), (2, 1, 1));
+    assert_eq!(t.frame.playback.lock().unwrap().decoded, 0);
+    let mut host = trace(false);
+    host.report.stages.login = Some(1);
+    host.start -= Duration::from_secs(12);
+    host.window(false);
+    assert!(host.report.detail.windows[0].playback.is_none());
+}

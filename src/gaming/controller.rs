@@ -71,6 +71,11 @@ impl Controller {
         }
     }
     pub fn reroute(&mut self, now: u64) {
+        self.last_cut = None;
+        self.last_raise = 0;
+        self.decode_hold = 0;
+        self.constrained = false;
+        self.reason = 0;
         self.baseline.clear();
         self.flow.clear();
         self.ceiling = None;

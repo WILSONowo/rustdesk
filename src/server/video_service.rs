@@ -977,7 +977,6 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
         let poll = startup_interval(spf, time, encoder_warmed_up || !vs.source.is_monitor());
         let was_warm = encoder_warmed_up;
-        #[cfg(windows)]
         crate::diagnostics::clear_cost();
         #[cfg(windows)]
         let mut standby = None;
@@ -1011,7 +1010,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
         #[cfg(windows)]
         let gdi_sample = c.is_gdi();
-        #[cfg(windows)]
+        #[cfg(not(windows))]
+        let gdi_sample = false;
         let grab_start = Instant::now();
         #[cfg(windows)]
         let poll = if standby.is_some() { poll.min(Duration::from_millis(16)) } else { poll };
@@ -1024,7 +1024,6 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                     return Ok(());
                 }
                 repeat_encode_counter = 0;
-                #[cfg(windows)]
                 let grab = grab_start.elapsed();
                 if frame.valid() {
                     #[cfg(windows)]
@@ -1086,11 +1085,9 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    #[cfg(windows)]
                     let convert_start = Instant::now();
                     let convert_start_game=Instant::now();
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
-                    #[cfg(windows)]
                     if vs.source.is_monitor() {
                         crate::diagnostics::sampled_frame(gdi_sample, grab, convert_start.elapsed());
                     }
@@ -1619,11 +1616,9 @@ fn handle_one_frame(
     let mut vpx_no_output = false;
     let first = *first_frame;
     *first_frame = false;
-    #[cfg(windows)]
     let encode_start = Instant::now();
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
-            #[cfg(windows)]
             crate::diagnostics::encoded_cost(encode_start.elapsed());
             *encode_fail_counter = 0;
             *encoder_warmed_up = true;
@@ -1815,14 +1810,15 @@ fn check_qos(
     use crate::gaming::protocol::Offer;
     let backend = encoder.game_backend();
     let enabled = monitor
-        && backend != 0
+        && crate::gaming::encoder_enabled(backend,
+            backend > 2 && Config::get_option("game-hardware-trial") == "Y")
         && !game.disabled
         && Config::get_option("enable-game-stream") != "N"
-        && Config::get_option(if backend == 1 {
-            "game-qsv-memory"
-        } else {
-            "game-qsv-texture"
-        }) != "N"
+        && match backend {
+            1 => Config::get_option("game-qsv-memory") != "N",
+            2 => Config::get_option("game-qsv-texture") != "N",
+            _ => true,
+        }
         && Config::get_option("enable-abr") != "N";
     let mut q = VIDEO_QOS.lock().unwrap();
     *spf = q.spf();
@@ -1845,6 +1841,7 @@ fn check_qos(
     if q.game.active.as_ref().is_some_and(|a| {
         !enabled
             || a.display != display
+            || a.backend != backend
             || a.expired()
             || a.overshoot >= 2000
             || !q.game_allowed(a.id)

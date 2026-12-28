@@ -401,20 +401,39 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = game_timer.tick(), if self.is_connected && self.first_frame && self.handler.is_default() => {
-                            let selected={
-                                let lc=self.handler.lc.read().unwrap();
-                                lc.get_ui_flutter("stream-profile")=="game" && !lc.game_paused && self.video_threads.len()==1
-                                    && hbb_common::config::Config::get_option("enable-game-stream")!="N"
+                            let (wanted, paused, retry, cap) = {
+                                let mut lc = self.handler.lc.write().unwrap();
+                                let wanted = lc.get_ui_flutter("stream-profile") == "game";
+                                let cap = if wanted { lc.get_ui_flutter("game-cap").parse::<u32>()
+                                    .ok().filter(|v| (1000..=100000).contains(v)).unwrap_or(0) } else { 0 };
+                                (wanted, lc.game_paused, std::mem::take(&mut lc.game_retry), cap)
                             };
+                            let selected = wanted && !paused && self.video_threads.len() == 1
+                                && hbb_common::config::Config::get_option("enable-game-stream") != "N";
+                            if retry { self.game.retry(); }
                             let outgoing=if selected{
                                 let (&display,thread)=self.video_threads.iter().next().unwrap();
-                                let cap=self.handler.lc.read().unwrap().get_ui_flutter("game-cap").parse::<u32>().ok().filter(|v|(1000..=100000).contains(v)).unwrap_or(0);
                                 let mut stats=thread.stats.lock().unwrap();
                                 self.game.tick(Some((display,cap)),Some(&mut stats))
                             }else{self.game.tick(None,None)};
                             if let Some(m)=outgoing{allow_err!(peer.send(&m).await);}
-                            let mut lc=self.handler.lc.write().unwrap();
-                            if lc.game_status!=self.game.label {lc.game_status=self.game.label.clone();}
+                            let label = if wanted && !paused && !selected {
+                                "off-6"
+                            } else { &self.game.label };
+                            let changed = {
+                                let mut lc = self.handler.lc.write().unwrap();
+                                if lc.game_status == label { false } else {
+                                    lc.game_status = label.to_owned();
+                                    true
+                                }
+                            };
+                            if changed {
+                                crate::diagnostics::playback_mode(label);
+                                self.handler.update_quality_status(QualityStatus {
+                                    game: Some(if label.is_empty() { "standard".into() } else { label.to_owned() }),
+                                    ..Default::default()
+                                });
+                            }
                         }
                         _ = status_timer.tick() => {
                             if self.handler.is_restarting_remote_device()
@@ -1698,6 +1717,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         let last_auto_fps = self.last_auto_fps;
         let displays = self.video_threads.keys().cloned().collect::<Vec<_>>();
+        let mut pressure_cap = custom_fps;
         let mut fps_trending = |display: usize| {
             let thread = self.video_threads.get_mut(&display)?;
             let ctl = &mut thread.fps_control;
@@ -1705,7 +1725,15 @@ impl<T: InvokeUiSession> Remote<T> {
             let decode_fps = thread.decode_fps.read().unwrap().clone()?;
             let last_auto_fps = last_auto_fps.clone().unwrap_or(custom_fps as _);
             if ctl.inactive_counter > inactive_threshold {
+                ctl.pressure = 0;
                 return None;
+            }
+            // Two consecutive samples with >100ms of queued work. A brief
+            // burst must not permanently depress the normal desktop target.
+            if let Some(cap) = ctl.queue_cap(len, last_auto_fps) {
+                pressure_cap = pressure_cap.min(cap);
+                ctl.idle_counter = 0;
+                return Some(false);
             }
             if len > 1 && last_auto_fps > limited_fps || len > std::cmp::max(1, decode_fps / 2) {
                 ctl.idle_counter = 0;
@@ -1727,9 +1755,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let should_increase = !should_decrease && trendings.iter().any(|v| *v == Some(true));
         if last_auto_fps.is_none() || should_decrease || should_increase {
             // limited_fps to ensure decoding is faster than encoding
-            let mut auto_fps = limited_fps;
+            let mut auto_fps = limited_fps.min(pressure_cap);
             if should_decrease && limited_fps < max_queue_len {
-                auto_fps = limited_fps / 2;
+                auto_fps = auto_fps.min(limited_fps / 2);
             }
             if auto_fps < 1 {
                 auto_fps = 1;
@@ -3089,7 +3117,14 @@ impl<T: InvokeUiSession> Remote<T> {
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
-                  pixelbuffer: bool| {
+                  pixelbuffer: bool,
+                  skip: bool| {
+                if skip {
+                    if let Some(frame) = &first { frame.playback_result(false, true); }
+                    let mut s = stats.lock().unwrap();
+                    s.decoded = s.decoded.saturating_add(1);
+                    return;
+                }
                 let first_image = first.as_ref().filter(|frame| !frame.has_submission());
                 if let Some(frame) = first_image {
                     frame.decoded();
@@ -3105,6 +3140,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     let mut s=stats.lock().unwrap();
                     s.decoded=s.decoded.saturating_add(1);
                     if pixelbuffer || cfg!(all(feature="vram",feature="flutter")){s.submit();}
+                }
+                if let Some(frame) = &first {
+                    frame.playback_result(pixelbuffer || cfg!(all(feature="vram",feature="flutter")), false);
                 }
                 if let Some(frame) = first_image {
                     frame.submitted();
@@ -3343,6 +3381,31 @@ struct FpsControl {
     last_refresh_instant: Option<Instant>,
     idle_counter: usize,
     inactive_counter: usize,
+    pressure: u8,
+}
+
+impl FpsControl {
+    fn queue_cap(&mut self, depth: usize, last: usize) -> Option<usize> {
+        if depth <= (last / 10).max(2) {
+            self.pressure = 0;
+            return None;
+        }
+        self.pressure = self.pressure.saturating_add(1);
+        if self.pressure < 2 || last <= 5 { return None; }
+        self.pressure = 0;
+        Some((last * 4 / 5).max(5))
+    }
+}
+
+#[test]
+fn mp63_desktop_backpressure_recovers() {
+    let mut f = FpsControl::default();
+    assert_eq!(f.queue_cap(9,60),None);
+    assert_eq!(f.queue_cap(0,60),None);
+    assert_eq!(f.queue_cap(9,60),None);
+    assert_eq!(f.queue_cap(10,60),Some(48));
+    assert!(can_recover(5,48,60,60));
+    for _ in 0..20 { assert_eq!(f.queue_cap(15,5),None); }
 }
 
 struct VideoThread {

@@ -1,4 +1,4 @@
-# RustDeskRev 1.0.6 构建与复核
+# RustDeskRev 1.0.7 构建与复核
 
 以下命令以解压后的 RustDeskRev-Source 为根目录。每个平台使用独立工作目录及 vcpkg 安装根。构建时使用已按锁文件准备好的离线依赖。下面也给出在线准备依赖的常规入口。时间、编译路径、工作区换行和签名会改变二进制哈希。Windows 导出源码归档时使用 git -c core.autocrlf=false -c core.eol=lf archive。Go 的 API 从整个 ./cmd 包构建，保持与发行构建相同的包路径。
 
@@ -107,13 +107,13 @@ mkdir -p "$jni"
 cp target/aarch64-linux-android/release/liblibrustdesk.so "$jni/librustdesk.so"
 cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$jni/"
 cd flutter
-flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.6 --build-number=90
+flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.7 --build-number=91
 apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 ~~~
 
-用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.0.6+90，按 ABI 拆分后的 ARM64 versionCode 为 2090，包名为 top.nekoarc.rustdesk.rev。
+用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.0.7+91，按 ABI 拆分后的 ARM64 versionCode 为 2091，包名为 top.nekoarc.rustdesk.rev。
 
 ## Windows x64
 
@@ -154,7 +154,7 @@ python -B tools/multipath/stage_amyuni.py usbmmidd_v2.zip "$env:WIN_STAGE"
 
 在独立构建目录中运行 Windows 打包。WIN_STAGE 指向当前发行的程序文件，包含 DLL、Flutter data、虚拟显示组件及许可文件。先校验载荷，再由 libs/portable 生成 EXE。打包需要 Python 的 brotli 模块。Windows 安装、覆盖、卸载及服务恢复使用上游 1.5.5 流程。Setup 保留 Rev 的文件名、产品身份和更新签名。自解压器的生成文件位于 libs/portable。
 
-MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.0.6.0，应用版本 1.0.6。
+MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.0.7.0，应用版本 1.0.6。
 
 ~~~powershell
 python -B tools/release/package.py "$env:WIN_STAGE" dist
