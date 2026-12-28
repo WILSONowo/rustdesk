@@ -154,7 +154,7 @@ python -B tools/multipath/stage_amyuni.py usbmmidd_v2.zip "$env:WIN_STAGE"
 
 在独立构建目录中运行 Windows 打包。WIN_STAGE 指向当前发行的程序文件，包含 DLL、Flutter data、虚拟显示组件及许可文件。先校验载荷，再由 libs/portable 生成 EXE。打包需要 Python 的 brotli 模块。Windows 安装、覆盖、卸载及服务恢复使用上游 1.5.5 流程。Setup 保留 Rev 的文件名、产品身份和更新签名。自解压器的生成文件位于 libs/portable。
 
-MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.0.7.0，应用版本 1.0.6。
+MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.0.7.0，应用版本 1.0.7。
 
 ~~~powershell
 python -B tools/release/package.py "$env:WIN_STAGE" dist
