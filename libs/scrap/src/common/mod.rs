@@ -139,6 +139,11 @@ pub trait TraitCapturer {
     #[cfg(windows)]
     fn set_gdi(&mut self) -> bool;
 
+    #[cfg(windows)]
+    fn release_for_dxgi_probe(&mut self) -> bool {
+        false
+    }
+
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;
 

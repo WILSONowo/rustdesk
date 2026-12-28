@@ -1,6 +1,6 @@
 use std::mem::size_of;
 use winapi::{
-    shared::windef::{HBITMAP, HDC},
+    shared::windef::{HBITMAP, HDC, HGDIOBJ},
     um::wingdi::{
         BitBlt,
         CreateCompatibleBitmap,
@@ -27,6 +27,8 @@ pub struct CapturerGDI {
     screen_dc: HDC,
     dc: HDC,
     bmp: HBITMAP,
+    original: HGDIOBJ,
+    bytes: usize,
     width: i32,
     height: i32,
 }
@@ -48,6 +50,11 @@ impl CapturerGDI {
         }
         */
         unsafe {
+            let bytes = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(PIXEL_WIDTH as usize))
+                .filter(|&n| width > 0 && height > 0 && n <= i32::MAX as usize)
+                .ok_or("Invalid GDI capture dimensions")?;
             if name.is_empty() {
                 return Err("Empty display name".into());
             }
@@ -81,6 +88,8 @@ impl CapturerGDI {
                 screen_dc,
                 dc,
                 bmp,
+                original: res,
+                bytes,
                 width,
                 height,
             })
@@ -104,21 +113,20 @@ impl CapturerGDI {
                 return Err("Failed to copy screen to Windows buffer".into());
             }
 
-            let stride = self.width * PIXEL_WIDTH;
-            let size: usize = (stride * self.height) as usize;
-            let mut data1: Vec<u8> = Vec::with_capacity(size);
-            data1.set_len(size);
-            data.resize(size, 0);
+            if data.len() < self.bytes {
+                data.try_reserve_exact(self.bytes - data.len())?;
+            }
+            data.resize(self.bytes, 0);
 
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as _,
                     biWidth: self.width as _,
-                    biHeight: self.height as _,
+                    biHeight: -self.height,
                     biPlanes: 1,
                     biBitCount: (8 * PIXEL_WIDTH) as _,
                     biCompression: BI_RGB,
-                    biSizeImage: (self.width * self.height * PIXEL_WIDTH) as _,
+                    biSizeImage: self.bytes as _,
                     biXPelsPerMeter: 0,
                     biYPelsPerMeter: 0,
                     biClrUsed: 0,
@@ -132,36 +140,36 @@ impl CapturerGDI {
                 }],
             };
 
-            // copy bits into Vec
-            let res = GetDIBits(
-                self.dc,
-                self.bmp,
-                0,
-                self.height as _,
-                &mut data[0] as *mut u8 as _,
-                &mut bmi as _,
-                DIB_RGB_COLORS,
-            );
-            if res == 0 {
-                return Err("GetDIBits failed".into());
+            // GetDIBits requires a bitmap that isn't selected into a DC.
+            if SelectObject(self.dc, self.original) != self.bmp as _ {
+                return Err("Failed to detach GDI bitmap".into());
             }
-            crate::common::ARGBMirror(
-                data.as_ptr(),
-                stride,
-                data1.as_mut_ptr(),
-                stride,
-                self.width,
-                self.height,
+            let mut rows = GetDIBits(
+                self.dc, self.bmp, 0, self.height as _, data.as_mut_ptr() as _,
+                &mut bmi, DIB_RGB_COLORS,
             );
-            crate::common::ARGBRotate(
-                data1.as_ptr(),
-                stride,
-                data.as_mut_ptr(),
-                stride,
-                self.width,
-                self.height,
-                crate::RotationMode::kRotate180,
-            );
+            let bottom_up = rows != self.height;
+            if bottom_up {
+                // Older drivers may only support a bottom-up DIB.
+                bmi.bmiHeader.biHeight = self.height;
+                rows = GetDIBits(
+                    self.dc, self.bmp, 0, self.height as _, data.as_mut_ptr() as _,
+                    &mut bmi, DIB_RGB_COLORS,
+                );
+            }
+            if SelectObject(self.dc, self.bmp as _) != self.original {
+                return Err("Failed to restore GDI bitmap".into());
+            }
+            if rows != self.height {
+                return Err("Incomplete GDI readback".into());
+            }
+            if bottom_up {
+                let stride = self.width as usize * PIXEL_WIDTH as usize;
+                let (top, bottom) = data.split_at_mut((self.height as usize / 2) * stride);
+                for (a, b) in top.chunks_exact_mut(stride).zip(bottom.rchunks_exact_mut(stride)) {
+                    a.swap_with_slice(b);
+                }
+            }
             Ok(())
         }
     }
@@ -170,6 +178,7 @@ impl CapturerGDI {
 impl Drop for CapturerGDI {
     fn drop(&mut self) {
         unsafe {
+            SelectObject(self.dc, self.original);
             DeleteDC(self.screen_dc);
             DeleteDC(self.dc);
             DeleteObject(self.bmp as _);

@@ -59,13 +59,71 @@ fn check_active_displays(displays: impl Iterator<Item = DISPLAY_DEVICEW>) -> Res
     Ok(())
 }
 
+// Changes run under the existing privacy lock. Invalidate frames on both
+// edges, including failed activation and cancellation during restoration.
+static LAYOUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn layout_epoch() -> u64 {
+    LAYOUT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+static CUTOFF: std::sync::RwLock<Option<std::time::Instant>> = std::sync::RwLock::new(None);
+
+pub(crate) fn queued_before_layout(queued: std::time::Instant) -> bool {
+    layout_epoch() != 0 && CUTOFF.read().unwrap().is_some_and(|at| queued <= at)
+}
+
+fn invalidate_frames() {
+    let mut cutoff = CUTOFF.write().unwrap();
+    LAYOUT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    *cutoff = Some(std::time::Instant::now());
+}
+
+struct LayoutChange(std::time::Instant);
+
+impl LayoutChange {
+    fn begin() -> Self {
+        invalidate_frames();
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Drop for LayoutChange {
+    fn drop(&mut self) {
+        invalidate_frames();
+        hbb_common::throttled_log!(Duration::from_secs(1), info,
+            "Privacy layout finished in {} ms", self.0.elapsed().as_millis());
+    }
+}
+
+pub(crate) fn verify_output(name: &str) -> ResultType<()> {
+    let mut found = false;
+    check_active_displays(active_devices().inspect(|d| {
+        if d.StateFlags & DISPLAY_DEVICE_ACTIVE != 0
+            && d.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER == 0
+            && String::from_utf16_lossy(&d.DeviceName).trim_end_matches('\0')
+                .eq_ignore_ascii_case(name.trim_end_matches('\0'))
+        {
+            found = true;
+        }
+    }))?;
+    if !found {
+        bail!("Virtual capture output is no longer active");
+    }
+    Ok(())
+}
+
 fn check_current_displays() -> ResultType<()> {
-    check_active_displays((0..).map_while(|index| {
+    check_active_displays(active_devices())
+}
+
+fn active_devices() -> impl Iterator<Item = DISPLAY_DEVICEW> {
+    (0..).map_while(|index| {
         let mut display: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
         display.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as _;
         let result = unsafe { EnumDisplayDevicesW(std::ptr::null(), index, &mut display, 0) };
         (result != FALSE).then_some(display)
-    }))
+    })
 }
 
 fn notify_privacy_mode_exit<'a>(
@@ -694,6 +752,7 @@ impl PrivacyMode for PrivacyModeImpl {
             .unwrap_or_else(native_resolution)
             .filter(|_| self.displays.iter().any(|d| d.primary));
         let is_async_mode = self.is_async_privacy_mode();
+        let _layout = LayoutChange::begin();
         let mut guard = TurnOnGuard {
             privacy_mode: self,
             succeeded: false,
@@ -769,6 +828,7 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
+        let _layout = LayoutChange::begin();
         super::win_input::unhook()?;
         let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();
         self.restore();

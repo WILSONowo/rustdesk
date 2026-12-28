@@ -32,6 +32,8 @@ pub mod linux;
 #[cfg(windows)]
 mod win_virtual_display;
 #[cfg(windows)]
+pub(crate) use win_virtual_display::{layout_epoch, queued_before_layout, verify_output};
+#[cfg(windows)]
 pub use win_virtual_display::{check_privacy_mode, restore_reg_connectivity};
 
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
@@ -257,10 +259,13 @@ pub fn prepare_virtual_display(
     std::thread::Builder::new()
         .name("privacy-prepare".to_owned())
         .spawn(move || {
+            let started = std::time::Instant::now();
             let result =
                 crate::virtual_display_manager::amyuni_idd::prepare_privacy_monitor(|| {
                     tx.is_closed()
                 });
+            hbb_common::throttled_log!(LOG_INTERVAL, info,
+                "Virtual display preparation {} ms, success={}", started.elapsed().as_millis(), result.is_ok());
             if let Err(Err(error)) = tx.send(result) {
                 hbb_common::throttled_log!(
                     LOG_INTERVAL,

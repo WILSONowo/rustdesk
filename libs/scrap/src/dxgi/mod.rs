@@ -427,6 +427,19 @@ impl Capturer {
         self.is_gdi()
     }
 
+    // Keep the working GDI DC while giving up the exclusive duplication
+    // interface. The next capturer can now use the same output.
+    pub fn release_for_dxgi_probe(&mut self) -> bool {
+        if !self.is_gdi() || self.output_texture {
+            return false;
+        }
+        if let Err(err) = self.release_frame() {
+            hbb_common::log::trace!("Release before DXGI probe: {err}");
+        }
+        self.duplication = ComPtr(ptr::null_mut());
+        true
+    }
+
     pub fn cancel_gdi(&mut self) {
         self.gdi_buffer = Vec::new();
         self.gdi_capturer.take();

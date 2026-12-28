@@ -125,8 +125,21 @@ async fn paired_scope_first_frame_and_no_raw_data() {
                     f.painted();
                 } else {
                     capture(Instant::now(), "x11", false, "cpu");
+                    #[cfg(windows)]
+                    {
+                        capture(Instant::now(), "dxgi", true, "vram");
+                        sampled_frame(false, Duration::from_micros(1200), Duration::ZERO);
+                        encoded_cost(Duration::from_micros(2200));
+                    }
                     f.encoded(&Default::default());
                     host_tick();
+                    #[cfg(windows)]
+                    CURRENT.with(|cell| {
+                        let mut t = cell.borrow_mut();
+                        t.start -= Duration::from_secs(11);
+                        t.window(false);
+                        assert_eq!(t.report.detail.windows[0].pipeline.as_ref().unwrap().encode_us, 2200);
+                    });
                 }
                 switched("QUIC relay");
                 fallback();
@@ -158,4 +171,15 @@ async fn paired_scope_first_frame_and_no_raw_data() {
     if let Ok(path) = std::env::var("REV_TEST_SYNTHETIC_TRACE") {
         std::fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
     }
+}
+
+#[test]
+fn mp61_capture_tracks_changes_per_window() {
+    let mut s = super::Samples::default();
+    assert!(super::Samples::default().finish().is_none());
+    s.push("dxgi", "vram", [50, 5, 100]);
+    s.push("gdi", "qsv", [150, 15, u32::MAX]);
+    let p = s.finish().unwrap();
+    assert_eq!((p.method, p.accel, p.frames, p.changes), ("gdi", "qsv", 2, 1));
+    assert_eq!((p.grab_us, p.convert_us, p.encode_us), (100, 10, 5_000_050));
 }

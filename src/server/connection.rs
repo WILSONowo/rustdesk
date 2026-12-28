@@ -520,8 +520,16 @@ impl Subscriber for ConnInner {
         // Send SwitchDisplay on the same channel as VideoFrame to avoid send order problems.
         let tx_by_video = match &msg.union {
             Some(message::Union::VideoFrame(vf)) => {
-                if let Some(first) = self.first_encode.take() {
-                    first.encoded(vf);
+                #[cfg(windows)]
+                if video_service::layout_changed() {
+                    return;
+                }
+                #[cfg(windows)]
+                let sample = self.first_encode.as_ref();
+                #[cfg(not(windows))]
+                let sample = self.first_encode.take();
+                if let Some(sample) = sample {
+                    sample.encoded(vf);
                 }
                 true
             }
@@ -1188,6 +1196,13 @@ impl Connection<'_> {
                     slot.await;
                     rx_video.recv().await
                 } => {
+                    #[cfg(windows)]
+                    if crate::privacy_mode::queued_before_layout(instant.into()) {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                            continue;
+                        }
+                    }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));

@@ -74,7 +74,20 @@ const DXGI_RECOVERY_WINDOW: Duration = Duration::from_secs(10);
 const DXGI_RECOVERY_FRAME_GRACE: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
+#[derive(Clone, Default, PartialEq)]
+struct OutputKey {
+    name: String,
+    adapter: Option<i64>,
+    dimensions: (usize, usize),
+    epoch: u64,
+}
+
+#[cfg(windows)]
 struct DxgiRecoveryState {
+    output: Option<OutputKey>,
+    fallback_at: Option<Instant>,
+    probes: usize,
+    encoder_checked: bool,
     attempts: usize,
     window_started: Option<Instant>,
     restart_pending: bool,
@@ -85,11 +98,38 @@ struct DxgiRecoveryState {
 impl DxgiRecoveryState {
     fn new() -> Self {
         Self {
+            output: None,
+            fallback_at: None,
+            probes: 0,
+            encoder_checked: false,
             attempts: 0,
             window_started: None,
             restart_pending: false,
             fallback_pending: false,
         }
+    }
+
+    fn bind(&mut self, output: &OutputKey) -> bool {
+        if self.output.as_ref() == Some(output) {
+            return false;
+        }
+        let planned = self.output.is_some() || output.epoch != 0;
+        *self = Self::new();
+        self.output = Some(output.clone());
+        self.restart_pending = planned;
+        planned
+    }
+
+    fn probe_due(&mut self, now: Instant) -> bool {
+        let Some(&delay) = [1, 3, 8].get(self.probes) else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(*self.fallback_at.get_or_insert(now));
+        if elapsed < Duration::from_secs(delay) {
+            return false;
+        }
+        self.probes += 1;
+        true
     }
 
     fn next_attempt(&mut self) -> Option<usize> {
@@ -425,6 +465,8 @@ fn check_uac_switch(privacy_mode_id: i32, capturer_privacy_mode_id: i32) -> Resu
 }
 
 pub(super) struct CapturerInfo {
+    #[cfg(windows)]
+    output: OutputKey,
     pub origin: (i32, i32),
     pub width: usize,
     pub height: usize,
@@ -484,6 +526,16 @@ fn get_capturer_monitor(
 
     let (origin, width, height) = (display.origin(), display.width(), display.height());
     let name = display.name();
+    #[cfg(windows)]
+    let output = OutputKey {
+        name: name.clone(),
+        #[cfg(feature = "vram")]
+        adapter: display.adapter_luid(),
+        #[cfg(not(feature = "vram"))]
+        adapter: None,
+        dimensions: (width, height),
+        epoch: crate::privacy_mode::layout_epoch(),
+    };
     log::debug!(
         "#displays={}, current={}, origin: {:?}, width={}, height={}, cpus={}/{}, name:{}",
         ndisplay,
@@ -525,6 +577,12 @@ fn get_capturer_monitor(
             log::info!("In privacy mode, the peer side cannot watch the screen");
         }
     }
+    #[cfg(windows)]
+    if privacy_mode_id != INVALID_PRIVACY_MODE_CONN_ID
+        && is_current_privacy_mode_impl(crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY)
+    {
+        crate::privacy_mode::verify_output(&output.name)?;
+    }
     let capturer = create_capturer(
         capturer_privacy_mode_id,
         display,
@@ -532,6 +590,8 @@ fn get_capturer_monitor(
         portable_service_running,
     )?;
     Ok(CapturerInfo {
+        #[cfg(windows)]
+        output,
         origin,
         width,
         height,
@@ -573,6 +633,8 @@ fn get_capturer_camera(current: usize) -> ResultType<CapturerInfo> {
         name,
     );
     return Ok(CapturerInfo {
+        #[cfg(windows)]
+        output: OutputKey::default(),
         origin,
         width,
         height,
@@ -605,7 +667,30 @@ fn startup_interval(normal: Duration, elapsed: Duration, ready: bool) -> Duratio
     }
 }
 
+#[cfg(windows)]
+thread_local! {
+    static SCREEN_EPOCH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(windows)]
+pub(super) fn layout_changed() -> bool {
+    SCREEN_EPOCH.get().is_some_and(|e| e != crate::privacy_mode::layout_epoch())
+}
+
 fn run(vs: VideoService) -> ResultType<()> {
+    #[cfg(windows)]
+    SCREEN_EPOCH.set(vs.source.is_monitor().then(crate::privacy_mode::layout_epoch));
+    let result = run_capture(vs);
+    // Normal service cadence for a planned transition, exponential backoff
+    // for actual failures on a stable output.
+    #[cfg(windows)]
+    if layout_changed() {
+        return Ok(());
+    }
+    result
+}
+
+fn run_capture(vs: VideoService) -> ResultType<()> {
     let service_start = Instant::now();
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
@@ -642,6 +727,16 @@ fn run(vs: VideoService) -> ResultType<()> {
     let dxgi_recovery_state = vs.dxgi_recovery_state.clone();
     let sp = vs.sp;
     let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
+    #[cfg(windows)]
+    if vs.source.is_monitor() {
+        if layout_changed() {
+            return Ok(());
+        }
+        if dxgi_recovery_state.lock().unwrap().bind(&c.output) {
+            #[cfg(feature = "vram")]
+            VRamEncoder::set_fallback_gdi(sp.name(), false);
+        }
+    }
     #[cfg(windows)]
     // ACCESS_LOST marks the next successful capturer creation as a recovery. This timestamp is
     // consumed once and temporarily holds off the normal WouldBlock-to-GDI fallback, giving the
@@ -732,6 +827,19 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut last_check_displays = time::Instant::now();
     #[cfg(windows)]
     let mut try_gdi = 1;
+    #[cfg(windows)]
+    let mut timings = (Instant::now(), 0u32, 0u32, 0u64, false);
+    #[cfg(windows)]
+    let allow_probe = vs.source.is_monitor()
+        && !last_portable_service_running
+        && scrap::codec::enable_directx_capture()
+        && c.output.epoch != 0
+        && (c.privacy_mode_id == INVALID_PRIVACY_MODE_CONN_ID
+            || is_current_privacy_mode_impl(crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY));
+    #[cfg(all(windows, feature = "vram"))]
+    let mut stable_dxgi = 0u8;
+    #[cfg(all(windows, feature = "vram"))]
+    let mut clear_gdi_block = c.is_gdi() && allow_probe;
     #[cfg(windows)]
     log::info!("gdi: {}", c.is_gdi());
     let capture_method = {
@@ -858,10 +966,68 @@ fn run(vs: VideoService) -> ResultType<()> {
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
         let poll = startup_interval(spf, time, encoder_warmed_up || !vs.source.is_monitor());
         let was_warm = encoder_warmed_up;
+        #[cfg(windows)]
+        crate::diagnostics::clear_cost();
+        #[cfg(windows)]
+        let mut standby = None;
+        #[cfg(windows)]
+        if allow_probe && c.is_gdi() && !layout_changed()
+            && dxgi_recovery_state.lock().unwrap().probe_due(now)
+            && c.release_for_dxgi_probe()
+        {
+            match get_capturer_monitor(display_idx, false) {
+                Ok(next) if next.output == c.output && next.origin == c.origin
+                    && next.privacy_mode_id == c.privacy_mode_id && !next.is_gdi()
+                    && !layout_changed() =>
+                {
+                    standby = Some(std::mem::replace(&mut c, next));
+                }
+                Ok(next) if next.output != c.output || next.privacy_mode_id != c.privacy_mode_id => {
+                    return Ok(());
+                }
+                Ok(_) => log::trace!("DXGI probe not available"),
+                Err(e) => {
+                    log::trace!("DXGI probe failed: {e}");
+                    if c.privacy_mode_id != INVALID_PRIVACY_MODE_CONN_ID {
+                        crate::privacy_mode::verify_output(&c.output.name)?;
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        if layout_changed() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let gdi_sample = c.is_gdi();
+        #[cfg(windows)]
+        let grab_start = Instant::now();
+        #[cfg(windows)]
+        let poll = if standby.is_some() { poll.min(Duration::from_millis(16)) } else { poll };
         let res = match c.frame(poll) {
+            #[cfg(windows)]
+            Ok(frame) if standby.is_some() && !frame.valid() => Err(std::io::Error::from(WouldBlock)),
             Ok(frame) => {
+                #[cfg(windows)]
+                if layout_changed() {
+                    return Ok(());
+                }
                 repeat_encode_counter = 0;
+                #[cfg(windows)]
+                let grab = grab_start.elapsed();
                 if frame.valid() {
+                    #[cfg(windows)]
+                    {
+                        timings.1 = timings.1.saturating_add(1);
+                        if !timings.4 {
+                            timings.4 = true;
+                            if crate::diagnostics::local_timing_enabled() {
+                                hbb_common::throttled_log!(Duration::from_secs(1), info,
+                                    "First valid capture {} ms, gdi={}, encoder={}",
+                                    service_start.elapsed().as_millis(), gdi_sample, acceleration);
+                            }
+                        }
+                    }
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {
@@ -909,7 +1075,13 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
+                    #[cfg(windows)]
+                    let convert_start = Instant::now();
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    #[cfg(windows)]
+                    if vs.source.is_monitor() {
+                        crate::diagnostics::sampled_frame(gdi_sample, grab, convert_start.elapsed());
+                    }
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
@@ -931,7 +1103,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 #[cfg(windows)]
                 {
                     #[cfg(feature = "vram")]
-                    if try_gdi == 1 && !c.is_gdi() {
+                    if !c.is_gdi() && (try_gdi > 0 || standby.is_some()) {
                         VRamEncoder::set_fallback_gdi(sp.name(), false);
                     }
                     try_gdi = 0;
@@ -941,8 +1113,48 @@ fn run(vs: VideoService) -> ResultType<()> {
             Err(err) => Err(err),
         };
 
+        #[cfg(windows)]
+        if let Some(previous) = standby {
+            if res.is_err() {
+                c = previous;
+                log::trace!("DXGI probe had no valid image, retaining GDI");
+                continue;
+            }
+            hbb_common::throttled_log!(Duration::from_secs(1), info, "Recovered DXGI on verified output");
+        }
+
+        #[cfg(all(windows, feature = "vram"))]
+        if allow_probe && (c.is_gdi() || res.is_err()) {
+            if c.is_gdi() || res.as_ref().is_err_and(|e| e.kind() != WouldBlock) {
+                stable_dxgi = 0;
+            }
+        } else if allow_probe && !encoder.input_texture() && encoder_warmed_up
+            && stable_dxgi < 3 && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265)
+        {
+            stable_dxgi += 1;
+            if stable_dxgi == 3 {
+                if clear_gdi_block {
+                    VRamEncoder::set_not_use(sp.name(), false);
+                    clear_gdi_block = false;
+                }
+                let mut state = dxgi_recovery_state.lock().unwrap();
+                if !state.encoder_checked && !c.device().device.is_null()
+                    && c.output.adapter == Some(c.device().luid)
+                    && VRamEncoder::try_get(&c.device(), codec_format).is_some()
+                {
+                    state.encoder_checked = true;
+                    log::info!("Recheck hardware encoder after stable DXGI frames");
+                    return Ok(());
+                }
+            }
+        }
+
         match res {
             Err(ref e) if e.kind() == WouldBlock => {
+                #[cfg(windows)]
+                {
+                    timings.2 = timings.2.saturating_add(1);
+                }
                 #[cfg(windows)]
                 if dxgi_recovery_started
                     .map(|started| started.elapsed() >= DXGI_RECOVERY_FRAME_GRACE)
@@ -1007,13 +1219,6 @@ fn run(vs: VideoService) -> ResultType<()> {
                 )?;
             }
             Err(err) => {
-                #[cfg(windows)]
-                // The display-change check can restart capture before error handling below.
-                let recovery_attempt = if !c.is_gdi() && err.kind() == ConnectionReset {
-                    dxgi_recovery_state.lock().unwrap().next_attempt()
-                } else {
-                    None
-                };
                 // This check may be redundant, but it is better to be safe.
                 // The previous check in `sp.is_option_true(OPTION_REFRESH)` block may be enough.
                 if vs.source.is_monitor() {
@@ -1023,7 +1228,11 @@ fn run(vs: VideoService) -> ResultType<()> {
                 #[cfg(windows)]
                 if !c.is_gdi() {
                     if err.kind() == ConnectionReset {
-                        if let Some(attempt) = recovery_attempt {
+                        if layout_changed() {
+                            return Ok(());
+                        }
+                        let attempt = dxgi_recovery_state.lock().unwrap().next_attempt();
+                        if let Some(attempt) = attempt {
                             log::debug!(
                                 "dxgi access lost, restart capture: attempt {attempt}, error: {err:?}"
                             );
@@ -1063,6 +1272,17 @@ fn run(vs: VideoService) -> ResultType<()> {
             // break if all connections have received current frame
             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                 break;
+            }
+        }
+        #[cfg(windows)]
+        {
+            timings.3 += wait_begin.elapsed().as_micros() as u64;
+            if timings.0.elapsed() >= Duration::from_secs(10) {
+                if crate::diagnostics::local_timing_enabled() {
+                    log::debug!("Capture {} ms: valid={}, no_update={}, fetch_wait_us={}, gdi={}, encoder={}",
+                        timings.0.elapsed().as_millis(), timings.1, timings.2, timings.3, c.is_gdi(), acceleration);
+                }
+                timings = (Instant::now(), 0, 0, 0, timings.4);
             }
         }
         DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
@@ -1379,10 +1599,18 @@ fn handle_one_frame(
     let mut vpx_no_output = false;
     let first = *first_frame;
     *first_frame = false;
+    #[cfg(windows)]
+    let encode_start = Instant::now();
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
+            #[cfg(windows)]
+            crate::diagnostics::encoded_cost(encode_start.elapsed());
             *encode_fail_counter = 0;
             *encoder_warmed_up = true;
+            #[cfg(windows)]
+            if layout_changed() {
+                bail!("Privacy layout changed during encode");
+            }
             vf.display = display as _;
             let mut msg = Message::new();
             msg.set_video_frame(vf);
@@ -1678,4 +1906,41 @@ mod tests {
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn mp61_output_switch_has_independent_recovery_budget() {
+    let mut state = DxgiRecoveryState::new();
+    let mut output = OutputKey::default();
+    assert!(!state.bind(&output));
+    for _ in 0..DXGI_RECOVERY_LIMIT {
+        assert!(state.next_attempt().is_some());
+    }
+    assert!(state.next_attempt().is_none());
+    assert!(!state.bind(&output));
+    assert!(state.next_attempt().is_none());
+    output.epoch += 1;
+    assert!(state.bind(&output));
+    assert!(!state.take_fallback_pending());
+    assert_eq!(state.next_attempt(), Some(1));
+    output.adapter = Some(3);
+    assert!(state.bind(&output));
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn mp61_gdi_probes_are_bounded_across_restarts() {
+    let mut state = DxgiRecoveryState::new();
+    let output = OutputKey::default();
+    state.bind(&output);
+    let t = Instant::now();
+    let mut probes = vec![];
+    for i in 0..600 {
+        state.bind(&output);
+        if state.probe_due(t + Duration::from_millis(i * 100)) {
+            probes.push(i);
+        }
+    }
+    assert_eq!(probes, [10, 30, 80]);
 }

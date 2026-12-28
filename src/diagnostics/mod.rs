@@ -142,6 +142,8 @@ struct Detail {
 
 #[derive(Default, Serialize)]
 struct Window {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pipeline: Option<Pipeline>,
     ms: u32,
     path: &'static str,
     target: Option<u32>,
@@ -177,6 +179,10 @@ impl Trace {
         if force && self.pending.fps.is_none() && self.pending.ceiling.is_none() { return; }
         let mut w = std::mem::take(&mut self.pending);
         w.ms = now;
+        #[cfg(windows)]
+        if let Ok(mut samples) = self.frame.pipeline.try_lock() {
+            w.pipeline = std::mem::take(&mut *samples).finish();
+        }
         self.window_ms = now;
         w.path = self.report.route;
         w.rtt = self.report.rtt_ms;
@@ -218,6 +224,8 @@ pub(crate) struct Frame {
     decoded: AtomicU32,
     submitted: AtomicU32,
     painted: AtomicU32,
+    #[cfg(windows)]
+    pipeline: Mutex<Samples>,
     encoded: OnceLock<Encoded>,
 }
 pub(crate) type PaintHandle = Arc<Mutex<Weak<Frame>>>;
@@ -228,6 +236,81 @@ struct Capture {
     method: &'static str,
     hardware: bool,
     acceleration: &'static str,
+}
+
+#[derive(Serialize)]
+struct Pipeline {
+    method: &'static str,
+    accel: &'static str,
+    frames: u32,
+    changes: u32,
+    grab_us: u32,
+    convert_us: u32,
+    encode_us: u32,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Samples {
+    last: Option<(&'static str, &'static str)>,
+    frames: u32,
+    changes: u32,
+    sums: [u64; 3],
+}
+
+#[cfg(any(windows, test))]
+impl Samples {
+    fn push(&mut self, method: &'static str, accel: &'static str, costs: [u32; 3]) {
+        if self.frames >= 65535 { return; }
+        let mode = (method, accel);
+        if self.last.replace(mode).is_some_and(|old| old != mode) {
+            self.changes += 1;
+        }
+        self.frames += 1;
+        for (sum, us) in self.sums.iter_mut().zip(costs) {
+            *sum += us.min(10_000_000) as u64;
+        }
+    }
+
+    fn finish(self) -> Option<Pipeline> {
+        let (method, accel) = self.last?;
+        let [grab_us, convert_us, encode_us] = self.sums.map(|n| (n / self.frames as u64) as u32);
+        Some(Pipeline { method, accel, frames: self.frames, changes: self.changes,
+            grab_us, convert_us, encode_us })
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static COSTS: Cell<Option<[u32; 3]>> = const { Cell::new(None) };
+}
+
+#[cfg(windows)]
+pub(crate) fn sampled_frame(gdi: bool, grab: Duration, convert: Duration) {
+    if let Some(mut c) = SOURCE.get() {
+        c.method = if gdi { "gdi" } else { "dxgi" };
+        SOURCE.set(Some(c));
+        COSTS.set(Some([grab.as_micros().min(10_000_000) as u32,
+            convert.as_micros().min(10_000_000) as u32, 0]));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn encoded_cost(cost: Duration) {
+    if let Some(mut sample) = COSTS.get() {
+        sample[2] = cost.as_micros().min(10_000_000) as u32;
+        COSTS.set(Some(sample));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn local_timing_enabled() -> bool {
+    upload::begin().is_some()
+}
+
+#[cfg(windows)]
+pub(crate) fn clear_cost() {
+    COSTS.set(None);
 }
 
 struct Encoded {
@@ -271,6 +354,13 @@ impl Frame {
         self.submitted.load(Ordering::Relaxed) != 0
     }
     pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
+        #[cfg(windows)]
+        if let (Some(c), Some(cost)) = (SOURCE.get(), COSTS.get()) {
+            if let Ok(mut samples) = self.pipeline.try_lock() {
+                samples.push(c.method, c.acceleration, cost);
+            }
+        }
+        if self.encoded.get().is_some() { return; }
         let _ = self.encoded.set(Encoded {
             capture: SOURCE.get(),
             ms: elapsed(self.start),
@@ -405,6 +495,8 @@ impl Trace {
                 decoded: 0.into(),
                 submitted: 0.into(),
                 painted: 0.into(),
+                #[cfg(windows)]
+                pipeline: Mutex::default(),
                 encoded: OnceLock::new(),
             }),
             report: Report {

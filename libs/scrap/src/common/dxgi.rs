@@ -61,6 +61,10 @@ impl TraitCapturer for Capturer {
         self.inner.is_gdi()
     }
 
+    fn release_for_dxgi_probe(&mut self) -> bool {
+        self.inner.release_for_dxgi_probe()
+    }
+
     fn set_gdi(&mut self) -> bool {
         self.inner.set_gdi()
     }
