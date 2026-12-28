@@ -173,10 +173,14 @@ func nativeAction(action, path string) error {
 		if protected(loc, false) != nil || verifyStamp(src, j.Previous) != nil || verifyStamp(loc, j.Previous) != nil {
 			return errors.New("copy mismatch")
 		}
-		if _, e = restoreBackground(dir, m, &j, j.Resume.Wanted, false); e != nil {
+		state, e := restoreBackground(dir, m, &j, j.Resume.Wanted, false)
+		if e != nil {
 			return e
 		}
 		restoreUI(dir, &j)
+		if e = verifyStamp(j.Changes[0].Saved, j.Changes[0].Prior); e != nil {
+			return e
+		}
 		if e = saveRecord(dir, j.ID+".native-complete", &j); e != nil {
 			return e
 		}
@@ -185,7 +189,20 @@ func nativeAction(action, path string) error {
 			return err
 		}
 		// Only the parent self-extractor consumes the completion receipt.
-		return os.WriteFile(filepath.Join(filepath.Dir(src), "done"), []byte(version), 0600)
+		if e = os.WriteFile(filepath.Join(filepath.Dir(src), "done"), []byte(version), 0600); e != nil {
+			return e
+		}
+		// Cleanup is post-commit. A locked or modified older copy must never
+		// turn a successful update into a rollback.
+		at := time.Now()
+		if state == readyWaiting {
+			phase(dir, j.ID, "retention-deferred", at)
+		} else if err := prunePrograms(dir, &j); err != nil {
+			phase(dir, j.ID, "retention-incomplete", at)
+		} else {
+			phase(dir, j.ID, "retention-complete", at)
+		}
+		return nil
 	}
 	if active {
 		return errors.New("finish interrupted update first")

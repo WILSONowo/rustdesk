@@ -122,8 +122,7 @@ fn supports_acls(path: &Path) -> ResultType<bool> {
     Ok(flags & winapi::um::winnt::FILE_PERSISTENT_ACLS != 0)
 }
 
-pub(super) fn create(path: &Path) -> ResultType<()> {
-    let wide_path = wide_string(path_for_cmd_environment(path)?);
+fn installer_descriptor() -> ResultType<PSECURITY_DESCRIPTOR> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // OWNER RIGHTS removes the ordinary creator's implicit WRITE_DAC permission.
     // The owner can inspect the ACL, but only Administrators/SYSTEM can modify contents.
@@ -136,6 +135,12 @@ pub(super) fn create(path: &Path) -> ResultType<()> {
             None,
         )?;
     }
+    Ok(descriptor)
+}
+
+pub(super) fn create(path: &Path) -> ResultType<()> {
+    let wide_path = wide_string(path_for_cmd_environment(path)?);
+    let descriptor = installer_descriptor()?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
@@ -162,7 +167,8 @@ mod tests {
             Security::{
                 AccessCheck,
                 Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT},
-                DuplicateToken, SecurityImpersonation, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
+                CreatePrivateObjectSecurity, DestroyPrivateObjectSecurity, DuplicateToken,
+                SecurityImpersonation, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
                 GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
                 TOKEN_DUPLICATE, TOKEN_QUERY,
             },
@@ -178,15 +184,21 @@ mod tests {
     fn protected_directory_enforces_creator_permissions() {
         let elevated =
             super::super::super::is_elevated(None).expect("creator elevation should be available");
-        // The user-owned parent allows cleanup through DELETE_CHILD. AccessCheck
-        // below checks the child's DACL, not that separate parent permission.
-        let directory = std::env::temp_dir().join(format!(
-            "rustdesk_installer_acl_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        create(&directory).expect("production directory creation should succeed");
-        let access = creator_directory_access(&directory);
-        fs::remove_dir(&directory).expect("test directory should be removed");
+        // Ordinary creators cannot delete this object on every Windows file
+        // system. Let Windows assign the owner/group from the real token in
+        // memory. Administrators also exercise actual directory creation.
+        let access = if elevated {
+            let directory = std::env::temp_dir().join(format!(
+                "rustdesk_installer_acl_{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            create(&directory).expect("production directory creation should succeed");
+            let result = creator_directory_access(&directory);
+            fs::remove_dir(&directory).expect("test directory should be removed");
+            result
+        } else {
+            private_directory_access()
+        };
         let expected = if elevated {
             FILE_ALL_ACCESS
         } else {
@@ -216,13 +228,41 @@ mod tests {
             .ok()?;
         }
         let _descriptor = unsafe { Owned::new(HLOCAL(descriptor.0)) };
-        let token = creator_impersonation_token()?;
-        let mapping = GENERIC_MAPPING {
+        check_access(descriptor)
+    }
+
+    fn file_mapping() -> GENERIC_MAPPING {
+        GENERIC_MAPPING {
             GenericRead: FILE_GENERIC_READ.0,
             GenericWrite: FILE_GENERIC_WRITE.0,
             GenericExecute: FILE_GENERIC_EXECUTE.0,
             GenericAll: FILE_ALL_ACCESS.0,
-        };
+        }
+    }
+
+    fn private_directory_access() -> ResultType<(bool, u32)> {
+        let creator = installer_descriptor()?;
+        let _creator = unsafe { Owned::new(HLOCAL(creator.0)) };
+        let token = creator_impersonation_token()?;
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            CreatePrivateObjectSecurity(
+                None,
+                Some(creator),
+                &mut descriptor,
+                true,
+                Some(*token),
+                &file_mapping(),
+            )?;
+        }
+        let result = check_access(descriptor);
+        unsafe { DestroyPrivateObjectSecurity(&descriptor)? };
+        result
+    }
+
+    fn check_access(descriptor: PSECURITY_DESCRIPTOR) -> ResultType<(bool, u32)> {
+        let token = creator_impersonation_token()?;
+        let mapping = file_mapping();
         let mut privileges = PRIVILEGE_SET::default();
         let mut privilege_size = mem::size_of::<PRIVILEGE_SET>() as u32;
         let mut granted = 0;
