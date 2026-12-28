@@ -11,9 +11,18 @@ import (
 )
 
 func fixture(t *testing.T, extra []string) ([]byte, string) {
+	return fixtureWithout(t, extra, "")
+}
+
+func fixtureWithout(t *testing.T, extra []string, missing string) ([]byte, string) {
 	t.Helper()
 	b := new(bytes.Buffer)
 	w := zip.NewWriter(b)
+	for name := range displayFiles {
+		if name != missing {
+			extra = append(extra, name)
+		}
+	}
 	for _, name := range append([]string{executable, "librustdesk.dll", "flutter_windows.dll", "LICENCE", "data/app.so", "data/icudtl.dat", "data/flutter_assets/AssetManifest.bin"}, extra...) {
 		f, err := w.Create("bundle/" + name)
 		if err != nil {
@@ -38,10 +47,16 @@ func TestVerifiedBundle(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(out, "data/app.so")); err != nil || string(data) != "sample application" {
 		t.Fatal("missing UI")
 	}
-	for _, extra := range [][]string{{"../escape.dll"}, {"data\\unsafe"}, {"data/../../escape.exe"}, {"data/APP.SO"}, {"data/app.so:stream"}, {"custom.txt"}, {"data/app.so."}} {
+	for _, extra := range [][]string{{"../escape.dll"}, {"data\\unsafe"}, {"data/../../escape.exe"}, {"data/APP.SO"}, {"data/app.so:stream"}, {"custom.txt"}, {"usbmmidd_v2/deviceinstaller64.exe"}, {"usbmmidd_v2/USBMMIDD.inf"}, {"usbmmidd_v2/x64/extra.dll"}, {"data/app.so."}} {
 		b, hash := fixture(t, extra)
 		if err := extract(b, hash, ""); err == nil {
 			t.Fatal(extra)
+		}
+	}
+	for name := range displayFiles {
+		incomplete, digest := fixtureWithout(t, nil, name)
+		if err := extract(incomplete, digest, ""); err == nil {
+			t.Fatalf("accepted bundle missing %s", name)
 		}
 	}
 	b[0] ^= 1

@@ -58,6 +58,16 @@ func bundle(dst string) error {
 	return extract(b, expectedSHA, dst)
 }
 
+// The packaging step verifies the individual hashes. The installer checks
+// the digest of the full embedded archive and permits only these exact paths.
+var displayFiles = map[string]bool{
+	"usbmmidd_v2/License.txt":          true,
+	"usbmmidd_v2/idd_instructions.txt": true,
+	"usbmmidd_v2/usbmmIdd.inf":         true,
+	"usbmmidd_v2/usbmmidd.cat":         true,
+	"usbmmidd_v2/x64/usbmmIdd.dll":     true,
+}
+
 func extract(b []byte, expected, dst string) error {
 	sum := sha256.Sum256(b)
 	if hex.EncodeToString(sum[:]) != expected {
@@ -96,7 +106,7 @@ func extract(b []byte, expected, dst string) error {
 			}
 		}
 		key := strings.ToLower(name)
-		if seen[key] || !(name == executable || name == "LICENCE" || strings.HasPrefix(name, "data/") ||
+		if seen[key] || !(displayFiles[name] || name == executable || name == "LICENCE" || strings.HasPrefix(name, "data/") ||
 			(!strings.Contains(name, "/") && strings.HasSuffix(key, ".dll"))) {
 			return errors.New("unexpected or duplicate installer file")
 		}
@@ -110,6 +120,11 @@ func extract(b []byte, expected, dst string) error {
 		seen[key] = true
 		if err := unpackFile(root, name, entry); err != nil {
 			return err
+		}
+	}
+	for name := range displayFiles {
+		if !seen[strings.ToLower(name)] {
+			return fmt.Errorf("missing virtual display driver file %s", name)
 		}
 	}
 	for _, name := range []string{executable, "LICENCE", "librustdesk.dll", "flutter_windows.dll", "data/app.so", "data/icudtl.dat", "data/flutter_assets/AssetManifest.bin"} {

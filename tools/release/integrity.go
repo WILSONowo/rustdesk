@@ -99,6 +99,29 @@ func verifyStamp(dir, expected string) error {
 }
 
 func (c Change) canRestore() error {
+	if c.Installed != "" {
+		// Do not displace a newly-created user link or a changed destination.
+		saved, err := exists(c.Saved)
+		if err != nil {
+			return err
+		}
+		staged, err := exists(c.Staged)
+		if err != nil {
+			return err
+		}
+		// An untouched stage proves that this install did not create the
+		// destination. A concurrent user file must not block program rollback.
+		if !c.HadOriginal && staged {
+			return nil
+		}
+		if live, err := exists(c.Live); err != nil {
+			return err
+		} else if live && (saved || !c.HadOriginal) {
+			if c.Remove || staged || verifyStamp(c.Live, c.Installed) != nil {
+				return errors.New("shortcut changed since installation")
+			}
+		}
+	}
 	if !c.HadOriginal {
 		return nil
 	}

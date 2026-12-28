@@ -128,7 +128,7 @@ async fn prepare(server: String, key: String, id: &str, role: Role, offer: &[u8]
         let cert = identity.certificate();
         let at = now()?;
         let token = nonce(id, role, at, &cert, offer);
-        let candidate = probe::observe(observer, pk, token).await.ok()??;
+        let candidate = probe::observe_best(observer, pk, token).await.ok()??;
         let mut wire = at.to_be_bytes().to_vec();
         wire.extend_from_slice(&candidate.proof);
         wire.extend_from_slice(&cert);
@@ -211,6 +211,10 @@ impl Attempt {
                 host: own,
             },
         };
+        if local.candidate.physical {
+            ensure!(super::physical::allowed(),"physical path disabled");
+            crate::diagnostics::physical();
+        }
         let addr = local.candidate.socket.local_addr()?;
         let link = timeout(
             Duration::from_millis(2500),

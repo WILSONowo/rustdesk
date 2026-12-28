@@ -251,6 +251,8 @@ async fn accept_traced_connection(
         "Relay"
     } else if meta.is_kcp {
         if addr.is_ipv6() { "IPv6" } else { "UDP" }
+    } else if meta.allow_media_route {
+        if addr.is_ipv6() { "TCP/IPv6" } else { "TCP/IPv4" }
     } else {
         "unknown"
     });

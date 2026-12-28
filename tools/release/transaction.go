@@ -25,10 +25,16 @@ func exists(name string) (bool, error) {
 type Change struct {
 	Live, Staged, Saved, Displaced, Prior string
 	HadOriginal, Remove                   bool
+	// Only used for installer-owned shortcuts. Profiles can legitimately change.
+	Installed string `json:"Installed,omitempty"`
 }
 
 func plan(live, id string, remove bool) (Change, error) {
-	c := Change{Live: live, Staged: live + ".new-" + id, Saved: live + ".old-" + id, Displaced: live + ".reverted-" + id, Remove: remove}
+	return planChange(Change{Live: live, Staged: live + ".new-" + id, Saved: live + ".old-" + id, Displaced: live + ".reverted-" + id, Remove: remove})
+}
+
+func planChange(c Change) (Change, error) {
+	live := c.Live
 	var err error
 	c.HadOriginal, err = exists(live)
 	if err != nil {
@@ -41,6 +47,9 @@ func plan(live, id string, remove bool) (Change, error) {
 		}
 	}
 	for _, name := range []string{c.Saved, c.Staged, c.Displaced} {
+		if err := checkLocal(name); err != nil {
+			return c, err
+		}
 		if ok, err := exists(name); err != nil || ok {
 			return c, errors.New("recovery location unavailable")
 		}
@@ -51,18 +60,23 @@ func plan(live, id string, remove bool) (Change, error) {
 // A single-volume rename retains the complete previous tree including its ACL.
 // Never delete the previous or displaced version, even during rollback.
 func (c Change) apply() error {
+	if c.Installed != "" && !c.Remove {
+		if err := verifyStamp(c.Staged, c.Installed); err != nil {
+			return err
+		}
+	}
 	if c.HadOriginal {
 		if err := verifyStamp(c.Live, c.Prior); err != nil {
 			return err
 		}
-		if err := os.Rename(c.Live, c.Saved); err != nil {
+		if err := moveVacant(c.Live, c.Saved); err != nil {
 			return err
 		}
 	} else if ok, err := exists(c.Live); ok || err != nil {
 		return errors.New("destination changed during preparation")
 	}
 	if !c.Remove {
-		return os.Rename(c.Staged, c.Live)
+		return moveVacant(c.Staged, c.Live)
 	}
 	return nil
 }
@@ -91,12 +105,12 @@ func (c Change) restore() error {
 		if other, err := exists(c.Displaced); err != nil || other {
 			return errors.New("recovery conflict, keep both versions")
 		}
-		if err := os.Rename(c.Live, c.Displaced); err != nil {
+		if err := moveVacant(c.Live, c.Displaced); err != nil {
 			return err
 		}
 	}
 	if saved {
-		return os.Rename(c.Saved, c.Live)
+		return moveVacant(c.Saved, c.Live)
 	}
 	return nil
 }

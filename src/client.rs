@@ -445,6 +445,7 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            crate::diagnostics::manual();
             return Ok((
                 (
                     connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
@@ -460,6 +461,7 @@ impl Client {
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
+            crate::diagnostics::manual();
             return Ok((
                 (
                     connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
@@ -591,8 +593,13 @@ impl Client {
             return race_transports_prefer_webrtc(
                 preferred_fut,
                 vec![fallback_fut],
-                Self::relay_fallback_delay_ms(),
-                |(result, _)| result.0 .1,
+                Self::relay_budget(400),
+                |(result, _)| {
+                    if !result.0 .1 && result.0 .0.is_secured() {
+                        crate::diagnostics::ready();
+                    }
+                    result.0 .1
+                },
             )
             .await.map(crate::diagnostics::won);
         }
@@ -645,12 +652,18 @@ impl Client {
     /// restores the default instead of collapsing the delay and handing every race to the
     /// relay.
     fn relay_fallback_delay_ms() -> u64 {
+        Self::relay_budget(Self::RELAY_FALLBACK_DELAY_MS)
+    }
+
+    // The raw socket race and the authenticated race are nested. Do not
+    // spend the full ICE handshake allowance twice on an available relay.
+    fn relay_budget(default_ms: u64) -> u64 {
         match LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY)
             .trim()
             .parse::<f64>()
         {
             Ok(secs) if secs.is_finite() && secs > 0.0 => (secs * 1000.0).round() as u64,
-            _ => Self::RELAY_FALLBACK_DELAY_MS,
+            _ => default_ms,
         }
     }
 
@@ -1255,14 +1268,14 @@ impl Client {
                                 race_transports_prefer_webrtc(
                                     webrtc_fut,
                                     connect_futures,
-                                    Self::relay_fallback_delay_ms(),
+                                    Self::relay_budget(200),
                                     |result| result.3,
                                 )
                                 .await
                             }
                         } else if let Some(direct) = first_direct {
                             race_transports_prefer_webrtc(
-                                direct, connect_futures, Self::relay_fallback_delay_ms().min(2500),
+                                direct, connect_futures, Self::relay_budget(200).min(2500),
                                 |result| result.3,
                             ).await
                         } else {
@@ -4673,10 +4686,12 @@ pub fn handle_login_error(
 ) -> bool {
     if err == LOGIN_MSG_PASSWORD_EMPTY {
         lc.write().unwrap().password = Default::default();
+        crate::diagnostics::prompt();
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
         lc.write().unwrap().password = Default::default();
+        crate::diagnostics::prompt();
         interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
@@ -4918,7 +4933,8 @@ pub async fn handle_hash(
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
         if !request_approval {
-            interface.msgbox("input-password", "Password Required", "", "");
+            crate::diagnostics::prompt();
+        interface.msgbox("input-password", "Password Required", "", "");
         }
         Vec::new()
     } else {
@@ -5757,6 +5773,16 @@ mod webrtc_race_tests {
         tokio::time::{sleep, Duration, Instant},
         ResultType,
     };
+
+    #[tokio::test]
+    async fn mp6_bounded_hold_preserves_the_relay() {
+        let start = Instant::now();
+        let got = race_transports_prefer_webrtc(ok_after(2500,"direct"),
+            vec![ok_after(10,"relay")], 200, |result| *result == "direct").await.unwrap();
+        assert_eq!(got,"relay");
+        assert!(start.elapsed() >= Duration::from_millis(190));
+        assert!(start.elapsed() < Duration::from_millis(1400));
+    }
 
     fn ok_after(ms: u64, tag: &'static str) -> BoxFuture<'static, ResultType<&'static str>> {
         async move {

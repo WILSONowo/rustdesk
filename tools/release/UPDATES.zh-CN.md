@@ -17,8 +17,8 @@ Windows、Linux 和 Android 默认在启动时检查更新。检查开关沿用�
 将本次常规 Setup、MSI、便携 ZIP、DEB、RPM、AppImage 和签名 APK 集中到同一目录，核查来源、包内版本及签名。由可信构建过程提供对应的 SHA256SUMS。写好纯文本更新日志，最多 8192 字节。从客户端根目录运行以下命令，输出目录应为新目录。
 
 ```powershell
-python tools/release/rev_feed.py build dist/1.0.1 feed/1.0.1 --notes changes.txt
-$env:REV_VERIFY_FEED = (Resolve-Path feed/1.0.1/latest.json).Path
+python tools/release/rev_feed.py build dist/1.0.3 feed/1.0.3 --notes changes.txt
+$env:REV_VERIFY_FEED = (Resolve-Path feed/1.0.3/latest.json).Path
 cargo test --locked --release --lib --features flutter,hwcodec,vram verify_release_before_publishing -- --ignored
 ```
 
@@ -27,3 +27,11 @@ cargo test --locked --release --lib --features flutter,hwcodec,vram verify_relea
 ## 验证与恢复
 
 在隔离环境中用旧一版的可查新客户端分别检查手动和自动流程。测试活动会话、下载取消、同版、降级、损坏文件、错误签名及网络中断。确认配置、路径、服务状态与回滚记录。遇到异常先暂停分发。Setup 可使用执行该次更新的安装包在管理员终端运行 `RustDeskRev-Setup.exe --rollback`。MSI 由 Windows Installer 管理。已升级客户端如需回退，请按相应安装方式恢复。
+
+## Windows EXE 快捷方式与回滚目录（1.0.3）
+
+本节适用于采用新恢复目录的 Setup 和 Migration。已分发的 1.0.2 安装包仍按原路径查找备份。
+
+- 已有快捷方式沿用原文件。安装器将新建、停用和回滚时移出的链接存放在系统 Program Files 下的 RustDeskRev Recovery 目录中，按 links-安装事务编号分组。公共快捷方式需要与恢复目录在同一卷，无法安全移动时停止操作。安装目录可在另一块盘上，程序临时目录和回滚目录位于安装目录父级下的 .RustDeskRev-Recovery。
+- 升级成功后，只归档已完成记录中可验证的旧链接。安装账户、安装目录、正式链接位置、24 位小写十六进制编号、目标、参数和原摘要均需吻合。已手工移走的残留跳过。安装器保留自定义文件和无凭据的历史项，旧程序目录由管理员单独管理。
+- 历史链接归入 RustDeskRev Recovery 下的 history-安装事务编号，文件名为安装记录 Changes 数组的从零开始的索引，补齐至少三位数字并加 .saved。保留对应的 .complete 记录，其中 Saved 和 Prior 是原路径和目录校验值。普通回滚使用对应安装包的 --rollback。若要恢复手工归档前的旧安装器状态，先核验原记录和归档清单，恢复记录引用的文件和目录到原路径，遇到冲突停止。保持独立访问方式，避免依赖待恢复的远控会话。

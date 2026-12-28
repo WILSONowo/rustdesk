@@ -218,7 +218,7 @@ func prepareLegacy(j *Journal) error {
 			return err
 		}
 		for _, name := range []string{legacy + " Tray.lnk", legacy + ".lnk"} {
-			if err = addLink(j, filepath.Join(dir, name), "", true); err != nil {
+			if err = addLink(j, recovery, filepath.Join(dir, name), "", true); err != nil {
 				return err
 			}
 		}

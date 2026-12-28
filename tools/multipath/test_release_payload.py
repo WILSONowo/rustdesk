@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_payload import validate, windows_build_date
+from release_payload import AMYUNI, validate, windows_build_date
 
 
 class PayloadTest(unittest.TestCase):
@@ -27,7 +27,23 @@ class PayloadTest(unittest.TestCase):
     def test_windows(self):
         for name in ['data/app.so', 'librustdesk.dll', 'RustDeskRev.exe', 'LICENCE']:
             (self.root / name).touch()
-        self.check_payload('windows')
+        with self.assertRaises(ValueError):
+            validate(self.root, 'windows')
+        for name in AMYUNI:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        with self.assertRaises(ValueError):
+            validate(self.root, 'windows')
+        import hashlib
+        with patch.dict(AMYUNI, {name: hashlib.sha256(b'').hexdigest() for name in AMYUNI}):
+            self.check_payload('windows')
+            for extra in ['deviceinstaller64.exe', 'usbmmidd.bat', 'usbmmIdd.sys']:
+                path = self.root / 'usbmmidd_v2' / extra
+                path.touch()
+                with self.assertRaises(ValueError):
+                    validate(self.root, 'windows')
+                path.unlink()
 
     @patch.dict('os.environ', SOURCE_DATE_EPOCH='1735689600')
     def test_windows_build_date_matches_native_payload(self):

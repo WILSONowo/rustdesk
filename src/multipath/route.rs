@@ -28,6 +28,8 @@ pub(crate) enum Event {
 }
 
 pub(crate) struct Route {
+    tcp_primary: bool,
+    physical_allowed: bool,
     binding: Option<super::primary_frames::Binding>,
     split: bool,
     role: Role,
@@ -134,6 +136,8 @@ impl Route {
     fn new(role: Role, policy: Option<Policy>) -> Self {
         Self {
             role,
+            tcp_primary:false,
+            physical_allowed: policy.is_some() && super::physical::allowed(),
             policy,
             binding: None,
             split: false,
@@ -158,6 +162,16 @@ impl Route {
             family: 0,
             direct_displays: 0,
             refresh_displays: 0,
+        }
+    }
+
+    // A TCP direct session keeps its authenticated control socket. No
+    // backup takeover is negotiated in this mode.
+    pub fn on_tcp(&mut self) {
+        self.tcp_primary=true;
+        if let Some(policy)=&mut self.policy {
+            policy.backup=false;
+            if policy.families==0 { self.policy=None; }
         }
     }
 
@@ -261,6 +275,14 @@ impl Route {
             super::first_quic::NAME
         } else if self.primary_lost {
             super::transport::label(self.family)
+        } else if self.tcp_primary {
+            match (self.direct_displays, self.family) {
+                (0, _) => "TCP",
+                (_, 6) => "TCP + QUIC/IPv6",
+                (_, 4) => "TCP + QUIC/IPv4",
+                (_, super::quic_relay::FAMILY) => "TCP + QUIC relay",
+                _ => "TCP + TLS video",
+            }
         } else if self.direct_displays == 0 {
             "Relay"
         } else if self.family == super::quic_relay::FAMILY {
@@ -295,7 +317,8 @@ impl Route {
         self.policy_check = Instant::now() + Duration::from_secs(1);
         if let Some(previous) = &self.policy {
             if self.current_policy().is_some_and(|now| {
-                previous.server == now.server
+                (!self.physical_allowed || super::physical::allowed())
+                    && previous.server == now.server
                     && previous.pk == now.pk
                     && (!previous.backup || now.backup)
                     && (!previous.quic || now.quic)

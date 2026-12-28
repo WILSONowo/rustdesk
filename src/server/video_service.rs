@@ -596,7 +596,9 @@ fn get_capturer(
 
 // Bound warm-up polling even for a source that never produces an image.
 fn startup_interval(normal: Duration, elapsed: Duration, ready: bool) -> Duration {
-    if !ready && elapsed < Duration::from_millis(150) {
+    if !ready && elapsed < Duration::from_millis(64) {
+        normal.min(Duration::from_millis(10))
+    } else if !ready && elapsed < Duration::from_millis(150) {
         normal.min(Duration::from_millis(16))
     } else {
         normal
@@ -1657,7 +1659,8 @@ mod tests {
     #[test]
     fn fast_capture_only_before_first_output_and_within_budget() {
         let ms = Duration::from_millis;
-        assert_eq!(startup_interval(ms(66), ms(10), false), ms(16));
+        assert_eq!(startup_interval(ms(66), ms(10), false), ms(10));
+        assert_eq!(startup_interval(ms(66), ms(64), false), ms(16));
         assert_eq!(startup_interval(ms(8), ms(10), false), ms(8));
         assert_eq!(startup_interval(ms(66), ms(10), true), ms(66));
         assert_eq!(startup_interval(ms(66), ms(150), false), ms(66));

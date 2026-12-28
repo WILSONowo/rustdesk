@@ -4,8 +4,19 @@ Example: python3 release_payload.py windows ./release/RustDeskRev
 from pathlib import Path
 from datetime import datetime, timezone
 import argparse
+import hashlib
 import os
 import stat
+
+
+# Unmodified Amyuni USB Mobile Monitor IDD files for the x64 release.
+AMYUNI = {
+    'usbmmidd_v2/License.txt': '44c73fc4110979899dbb5054662de581f7d4350939f19bb2d50574f613314ba2',
+    'usbmmidd_v2/idd_instructions.txt': '4928ad8aca39eec287d5ceaaf13f0e44a29f519821b495898692a62ece97c4c3',
+    'usbmmidd_v2/usbmmIdd.inf': 'a8750ca15a86742f3012886c9932bb974158cd2d9779cf891c730d976a47726a',
+    'usbmmidd_v2/usbmmidd.cat': '470149c4cf9970ba59070aa7c9409c9f63a15727de99bab53e7e51f55310779f',
+    'usbmmidd_v2/x64/usbmmIdd.dll': 'dc135d675127113915a7e5aa9fe57c84edad6be41d0890b265ef124ab26ea9e3',
+}
 
 
 def windows_build_date(root):
@@ -25,6 +36,8 @@ def validate(root, system):
     windows = system == 'windows'
     required = {'RustDeskRev.exe', 'librustdesk.dll', 'data/app.so', 'LICENCE'} if windows else {
         'rustdeskrev', 'lib/librustdesk.so', 'lib/libapp.so'}
+    if windows:
+        required.update(AMYUNI)
     expected = required | {'data/icudtl.dat'}
     if not windows:
         expected.add('LICENSE')
@@ -54,6 +67,9 @@ def validate(root, system):
             if key.casefold() in names or not path.is_file():
                 raise ValueError('Duplicate or non-regular file')
             names.add(key.casefold())
+            if windows and key in AMYUNI:
+                if path.stat().st_size > 1024 * 1024 or hashlib.sha256(path.read_bytes()).hexdigest() != AMYUNI[key]:
+                    raise ValueError(f'Invalid Amyuni package file: {key}')
             if key in expected:
                 continue
             if windows and len(rel.parts) == 1 and rel.suffix == '.dll':

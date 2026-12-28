@@ -181,6 +181,7 @@ mod tests {
     use super::*;
     #[test]
     fn consent_and_revocation() {
+        let _guard = super::super::CONSENT_TEST.lock().unwrap();
         let stamp = "1-0000000000000001";
         assert!(allowed("", "").is_none());
         assert!(allowed("Y", "1").is_none());

@@ -180,34 +180,7 @@ func shortcut(path, exe, args string) error {
 	return file.invoke(6, uintptr(unsafe.Pointer(p)), 1)
 }
 
-func addLink(j *Journal, path, args string, remove bool) error {
-	if err := checkLocal(path); err != nil {
-		return err
-	}
-	c, err := plan(path, j.ID, remove)
-	if err != nil {
-		return err
-	}
-	if remove && !c.HadOriginal {
-		return nil
-	}
-	if !remove {
-		c.Staged += ".lnk"
-		if ok, err := exists(c.Staged); ok || err != nil {
-			return errors.New("快捷方式暂存冲突")
-		}
-		if err := shortcut(c.Staged, filepath.Join(j.Target, executable), args); err != nil {
-			return err
-		}
-		if _, err := os.Stat(c.Staged); err != nil {
-			return err
-		}
-	}
-	j.Changes = append(j.Changes, c)
-	return nil
-}
-
-func prepareLinks(j *Journal, existing bool, service Service) error {
+func prepareLinks(j *Journal, existing bool, service Service, recovery string) error {
 	menu, err := known(windows.FOLDERID_CommonPrograms)
 	if err != nil {
 		return err
@@ -227,7 +200,7 @@ func prepareLinks(j *Journal, existing bool, service Service) error {
 	if err = os.MkdirAll(menu, 0755); err != nil {
 		return err
 	}
-	if err = addLink(j, filepath.Join(menu, product+".lnk"), "", false); err != nil {
+	if err = addLink(j, recovery, filepath.Join(menu, product+".lnk"), "", false); err != nil {
 		return err
 	}
 	desk := filepath.Join(desktop, product+".lnk")
@@ -235,14 +208,14 @@ func prepareLinks(j *Journal, existing bool, service Service) error {
 	if ok, err := exists(desk); err != nil {
 		return err
 	} else if !existing || ok {
-		if err = addLink(j, desk, "", false); err != nil {
+		if err = addLink(j, recovery, desk, "", false); err != nil {
 			return err
 		}
 	}
 	if ok, err := exists(tray); err != nil {
 		return err
 	} else if !existing || ok || j.Original != "" {
-		if err = addLink(j, tray, "--tray", !service.Installed || service.Start == windows.SERVICE_DISABLED); err != nil {
+		if err = addLink(j, recovery, tray, "--tray", !service.Installed || service.Start == windows.SERVICE_DISABLED); err != nil {
 			return err
 		}
 	}

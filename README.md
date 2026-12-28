@@ -1,6 +1,6 @@
 # RustDeskRev
 
-RustDeskRev 1.0.1 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
+RustDeskRev 1.0.3 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
 
 ## 开始使用
 
@@ -23,3 +23,13 @@ RustDeskRev 1.0.1 是基于 RustDesk 的远程桌面客户端，提供 Windows x
 克隆时使用 `git clone --recurse-submodules --branch rev https://github.com/WILSONowo/rustdesk.git`。在仓库根目录执行 `sha256sum -c BRIDGES.sha256` 核对四份随仓库提供的原生桥接文件。使用 Rust 1.90.0、Flutter 3.24.5 和锁定的依赖。不要替换子模块指针。
 
 参阅[各平台构建步骤](docs/multipath/BUILD.zh-CN.md)、[许可原文](LICENCE)和[上游说明](README.upstream.md)。源码基于 [RustDesk](https://github.com/rustdesk/rustdesk)，配套使用 [Rev 服务端](https://github.com/WILSONowo/rustdesk-server/tree/rev)。
+
+## 1.0.3 连接与诊断
+
+Windows 默认允许在有默认路由的物理网卡上尝试 QUIC 直连，可能绕过系统代理并向对端暴露公网地址。可在设置中关闭后重连。手动 IP 连接沿用系统路由。已授权的 ID 直连可保留 TCP 控制并协商视频通道。可在诊断与改进中关闭质量统计上传。
+
+## Windows 隐私模式与升级
+
+本版补齐虚拟显示驱动文件。请更新被控端，首次使用虚拟显示时可能需要管理员权限。EXE 升级的回滚文件移至独立目录。
+
+Windows x64 的虚拟显示驱动 USB Mobile Monitor IDD 由 Amyuni Technologies Inc. 提供（Copyright 2014-2021）。发行包保留原始文件和 `usbmmidd_v2/License.txt`。按许可说明，使用时可能出现广告页面。

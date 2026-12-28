@@ -231,7 +231,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	files, err := plan(j.Target, j.ID, false)
+	files, err := programPlan(j.Target, j.ID, !*dryRun)
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func run() error {
 		return err
 	}
 	j.Changes = append(j.Changes, files)
-	if err := prepareLinks(&j, existing, want); err != nil {
+	if err := prepareLinks(&j, existing, want, dir); err != nil {
 		return err
 	}
 	// Save the intent before the first service change. Profiles are staged
@@ -264,6 +264,11 @@ func run() error {
 			return fmt.Errorf("更新中断 %v\n未能完成恢复 %v\n请保留恢复文件并使用同一工具 --rollback 重试", err, recovery)
 		}
 		return fmt.Errorf("更新失败，已恢复到之前的状态。%w", err)
+	}
+	// Historical links are moved only after commit, so a failed upgrade
+	// cannot invalidate the previous installer's rollback.
+	if err := archiveOldLinks(dir, &j); err != nil {
+		fmt.Fprintln(os.Stderr, "历史快捷方式未全部归档，请保留恢复记录", err)
 	}
 	text := "安装完成。请从开始菜单打开 RustDeskRev。"
 	if want.Running && !*offline && j.Original != "" {

@@ -901,7 +901,8 @@ impl RendezvousMediator {
         });
         let bytes = msg_out.write_to_bytes()?;
         socket.send_raw(bytes).await?;
-        crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;
+        crate::accept_connection(server.clone(), socket, peer_addr, true,
+            ConnectionMeta { allow_media_route: true, ..meta }, slot).await;
         Ok(())
     }
 
@@ -1259,7 +1260,8 @@ impl RendezvousMediator {
             );
             return Ok(());
         };
-        punch_tcp_until_connected(server, peer_addr, local_addr, meta, slot).await;
+        punch_tcp_until_connected(server, peer_addr, local_addr,
+            ConnectionMeta { allow_media_route: true, ..meta }, slot).await;
         Ok(())
     }
 

@@ -25,6 +25,7 @@ const PROOF: &[u8; 8] = b"\0RDMP01+";
 static SOCKETS: Semaphore = Semaphore::const_new(48);
 
 pub(super) struct Candidate {
+    pub physical: bool,
     pub observer: SocketAddr,
     pub ordinal: usize,
     pub width: usize,
@@ -85,6 +86,36 @@ pub(super) async fn observe(
     pk: sign::PublicKey,
     token: [u8; 32],
 ) -> ResultType<Option<Candidate>> {
+    observe_on(hbbs,pk,token,false).await
+}
+
+// Race signed observations. Only the validated socket is retained. Losing
+// probes share the global permit budget and are dropped on cancellation.
+pub(super) async fn observe_best(hbbs: SocketAddr, pk: sign::PublicKey, token: [u8;32]) -> ResultType<Option<Candidate>> {
+    #[cfg(windows)]
+    if super::physical::allowed() && routable(hbbs.ip()) && hbbs.port() >= 1024 {
+        let system=observe(hbbs,pk,token);
+        let hardware=observe_on(hbbs,pk,token,true);
+        tokio::pin!(system,hardware);
+        return tokio::select! {
+            biased;
+            result=&mut hardware => match result {
+                Ok(Some(c)) if super::physical::allowed()=>Ok(Some(c)),
+                _=>system.await,
+            },
+            result=&mut system => match result {
+                Ok(Some(c)) => match timeout(Duration::from_millis(35), &mut hardware).await {
+                    Ok(Ok(Some(other))) if super::physical::allowed()=>Ok(Some(other)),
+                    _=>Ok(Some(c)),
+                },
+                _=>hardware.await,
+            }
+        }
+    }
+    observe(hbbs,pk,token).await
+}
+
+async fn observe_on(hbbs: SocketAddr,pk:sign::PublicKey,token:[u8;32],physical:bool)->ResultType<Option<Candidate>> {
     let slot = SOCKETS.try_acquire()?;
     let socket = UdpSocket::bind(if hbbs.is_ipv4() {
         "0.0.0.0:0"
@@ -92,8 +123,18 @@ pub(super) async fn observe(
         "[::]:0"
     })
     .await?;
+    #[cfg(windows)]
+    let socket = if physical {
+        let selected = tokio::task::spawn_blocking(move || {
+            super::physical::bind(&socket,hbbs.is_ipv6()).then_some(socket)
+        }).await?;
+        let Some(selected) = selected else { return Ok(None) };
+        if !super::physical::allowed() { return Ok(None); }
+        selected
+    } else {socket};
     let result = sample(&socket, hbbs, pk, token, &[230, 400, 650]).await?;
     Ok(result.map(|(address, proof)| Candidate {
+        physical,
         observer: hbbs,
         ordinal: 0,
         width: 0,
@@ -177,7 +218,7 @@ pub(super) async fn gather(
             .copied()
             .filter(|a| a.is_ipv6() == (family == V6) && routable(a.ip()) && a.port() != 0);
         let Some(first) = usable.next() else { continue };
-        jobs.spawn(observe(first, pk, token));
+        jobs.spawn(observe_best(first, pk, token));
         if extra {
             // One additional binding per family, preferring a distinct signed observer.
             // Separate ephemeral ports can receive different mappings on a CGNAT.
@@ -347,6 +388,7 @@ pub(super) mod tests {
     pub(in crate::multipath) async fn candidate() -> Candidate {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         Candidate {
+            physical:false,
             observer: socket.local_addr().unwrap(),
             ordinal: 0,
             width: 0,

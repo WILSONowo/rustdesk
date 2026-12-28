@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+func moveVacant(src, dst string) error { return os.Rename(src, dst) }
+
 func singleFile(f *os.File) bool {
 	var st syscall.Stat_t
 	return syscall.Fstat(int(f.Fd()), &st) == nil && st.Nlink == 1 && st.Uid == uint32(os.Geteuid())
