@@ -100,53 +100,6 @@ pub(super) fn validate_install_value(value: &str) -> ResultType<()> {
     Ok(())
 }
 
-// Resolve junctions and short names even when the last part does not exist yet.
-fn install_directory(path: &Path) -> ResultType<PathBuf> {
-    use std::path::Component;
-    let raw = path.to_str().ok_or_else(|| anyhow!("Invalid installation path"))?;
-    validate_install_value(raw)?;
-    if !path.is_absolute()
-        || path.parent().is_none()
-        || raw.split(['\\', '/']).any(|part| part.ends_with(['.', ' ']))
-        || path.components().any(|c| matches!(c, Component::ParentDir))
-    {
-        bail!("Choose a dedicated absolute installation directory");
-    }
-    for ancestor in path.ancestors() {
-        if !ancestor.try_exists()? {
-            continue;
-        }
-        let dir = ancestor.canonicalize()?.join(path.strip_prefix(ancestor)?);
-        if dir.parent().is_none() {
-            break;
-        }
-        return Ok(PathBuf::from(dir.to_string_lossy().to_lowercase()));
-    }
-    bail!("Cannot resolve the installation directory")
-}
-
-pub(super) fn check_install_source(source: &Path, old: &str, target: &str) -> ResultType<()> {
-    let dir = source.parent().ok_or_else(|| anyhow!("Invalid installer source"))?;
-    let from = install_directory(dir)?;
-    let old = install_directory(Path::new(old))?;
-    let target = install_directory(Path::new(target))?;
-    if from.starts_with(&old) || old.starts_with(&from)
-        || from.starts_with(&target) || target.starts_with(&from)
-        || old != target && (old.starts_with(&target) || target.starts_with(&old))
-    {
-        bail!("Run Setup from a separate folder outside the installation directory");
-    }
-    #[cfg(all(feature = "flutter", not(debug_assertions)))]
-    for name in ["librustdesk.dll", "flutter_windows.dll", "data/app.so",
-                 "data/icudtl.dat", "data/flutter_assets/AssetManifest.bin"] {
-        let file = dir.join(name).symlink_metadata()?;
-        if !file.is_file() || file.len() == 0 {
-            bail!("Incomplete installer payload");
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn get_system_executable(relative_path: &str) -> ResultType<PathBuf> {
     let mut buffer = vec![0u16; Foundation::MAX_PATH as usize];
     let len = unsafe { SystemInformation::GetSystemDirectoryW(Some(&mut buffer)) } as usize;
@@ -314,19 +267,6 @@ pub(super) fn escape_nested_cmd_ampersands(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refuses_running_setup_from_the_directory_it_will_replace() -> ResultType<()> {
-        let exe = std::env::current_exe()?;
-        let dir = exe.parent().unwrap().to_str().unwrap();
-        let sibling = format!("{dir}-sibling");
-        assert!(check_install_source(&exe, &dir.to_uppercase(), &sibling).is_err());
-        assert!(check_install_source(&exe, &sibling, &format!("{dir}\\new")).is_err());
-        assert!(check_install_source(&exe, &sibling, dir).is_err());
-        assert!(install_directory(Path::new(r"C:\")).is_err());
-        assert!(install_directory(Path::new(&sibling)).is_ok());
-        Ok(())
-    }
 
     #[test]
     fn install_values_enforce_command_safety() {

@@ -13,13 +13,11 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Check native inputs and migration tools
+      - name: Check native inputs and packaging
         run: |
           sha256sum -c BRIDGES.sha256
           test "$(git -C libs/hbb_common rev-parse HEAD)" = "$(git rev-parse HEAD:libs/hbb_common)"
-          export GOTOOLCHAIN=go1.26.12
-          cd tools/release
-          go test -mod=readonly -tags migration ./...
+          python3 -B tools/multipath/test_release_payload.py
   setup:
     if: github.ref == 'refs/heads/rev'
     runs-on: windows-2022
@@ -28,11 +26,5 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check installer and migration
-        working-directory: tools/release
-        shell: pwsh
-        run: |
-          $env:GOTOOLCHAIN = "go1.26.12"
-          go test -mod=readonly ./...
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go test -mod=readonly -tags migration ./...
+      - name: Check Windows packaging
+        run: python -B tools/multipath/test_release_payload.py

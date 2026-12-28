@@ -36,14 +36,8 @@ pub fn update_to_verified(file: &str, expected_sha256: &str, expected_size: u64)
             return Err(err);
         }
     };
-    // Rev Setup preserves the existing profile without custom.txt staging.
-    if crate::get_app_name() == "RustDeskRev" {
-        let result = launch_verified_update(&extension, &update_path, expected_sha256);
-        update_file.cleanup();
-        return result;
-    }
     let custom_client_staging_dir = get_custom_client_staging_dir();
-    if crate::is_custom_client() {
+    if crate::is_custom_client() && crate::get_app_name() != "RustDeskRev" {
         if let Err(err) = handle_custom_client_staging_dir_before_update(&custom_client_staging_dir)
         {
             update_file.cleanup();

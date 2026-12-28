@@ -1352,7 +1352,7 @@ fn get_valid_subkey() -> String {
     if !get_reg_of(&subkey, "InstallLocation").is_empty() {
         return subkey;
     }
-    // The legacy Inno entry belongs to the regular RustDesk installer.
+    // The legacy Inno entry belongs to RustDesk, never RustDeskRev.
     if app_name == "RustDeskRev" {
         return get_subkey(&app_name, false);
     }
@@ -1512,7 +1512,7 @@ fn get_install_info_with_subkey(subkey: String) -> (String, String, String, Stri
 
 pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String> {
     let main_raw = format!(
-        "XCOPY \"{}\" \"{}\" /Y /E /H /I /K /R /Z || exit /b 1",
+        "XCOPY \"{}\" \"{}\" /Y /E /H /C /I /K /R /Z",
         PathBuf::from(src_raw)
             .parent()
             .ok_or(anyhow!("Can't get parent directory of {src_raw}"))?
@@ -1666,18 +1666,11 @@ fn get_after_install(
 
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
-    let (installed_subkey, installed_path, _, _) = get_install_info();
+    let (installed_subkey, _, _, _) = get_install_info();
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
         bail!("Cannot install the EXE package over an existing MSI installation");
     }
-    if crate::get_app_name() == "RustDeskRev"
-        && !get_reg_of(&installed_subkey, "InstallLocation").is_empty()
-    {
-        if !path.is_empty() && !path.trim_end_matches('\\').eq_ignore_ascii_case(&installed_path) {
-            bail!("Use the registered RustDeskRev installation directory");
-        }
-        return update_me(false);
-    }
+    let uninstall_str = get_uninstall(false, false)?;
     let mut path = path.trim_end_matches('\\').to_owned();
     let (subkey, _path, start_menu, exe) = get_default_install_info();
     let mut exe = exe;
@@ -1702,17 +1695,6 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     let app_name = crate::get_app_name();
 
     let current_exe = std::env::current_exe()?;
-    installer_shell::check_install_source(&current_exe, &installed_path, &path)?;
-    if Path::new(&installed_path).try_exists()?
-        && get_reg_of(&installed_subkey, "InstallLocation").is_empty()
-        && std::fs::read_dir(&installed_path)?.next().is_some()
-    {
-        bail!("Refusing to remove an unregistered, non-empty directory");
-    }
-    // A first installation has nothing to uninstall. In particular, do not
-    // remove another directory, its service, or its virtual display driver.
-    let rev = crate::get_app_name() == "RustDeskRev";
-    let uninstall_str = if rev { String::new() } else { get_uninstall(false, false)? };
     let cur_exe = current_exe
         .to_str()
         .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?
@@ -1830,9 +1812,6 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // Remember to check if `update_me` need to be changed if changing the `cmds`.
     // No need to merge the existing dup code, because the code in these two functions are too critical.
     // New code should be written in a common function.
-    let marker = if rev {
-        format!("reg add {subkey} /f /v RevProductVersion /t REG_SZ /d \"{}\" || exit /b 1", crate::PRODUCT_VERSION)
-    } else { String::new() };
     let cmds = format!(
         "
 {uninstall_str}
@@ -1853,7 +1832,6 @@ reg add {subkey} /f /v VersionBuild /t REG_DWORD /d {version_build}
 reg add {subkey} /f /v UninstallString /t REG_SZ /d \"\\\"{nested_exe}\\\" --uninstall\"
 reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
 reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0
-{marker}
 {mk_shortcut_commands}
 {uninstall_shortcut_commands}
 {tray_shortcuts}
@@ -1871,11 +1849,8 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         sleep = if debug { "timeout 300" } else { "" },
         dels = if debug { "" } else { &dels },
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
-        import_config = if rev { String::new() } else { get_import_config(&exe) },
+        import_config = get_import_config(&exe),
     );
-    if rev {
-        native_install::guard("fresh", &path)?;
-    }
     run_cmds(
         InstallCommands {
             script: cmds,
@@ -1884,18 +1859,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         debug,
         "install",
     )?;
-    if rev {
-        let disabled = config::is_outgoing_only() || Config::get_option("stop-service") == "Y";
-        let action = match (disabled, silent) {
-            (true, true) => "disabled-silent",
-            (true, false) => "disabled-fresh",
-            (false, true) => "check-silent",
-            (false, false) => "check-fresh",
-        };
-        native_install::guard(action, &path)?;
-    } else {
-        run_after_run_cmds(silent);
-    }
+    run_after_run_cmds(silent);
     Ok(())
 }
 
@@ -3591,7 +3555,6 @@ fn get_directory_size_kb(path: &str) -> u64 {
     total_size / 1024
 }
 
-mod native_install;
 pub fn update_me(debug: bool) -> ResultType<()> {
     let app_name = crate::get_app_name();
     let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
@@ -3600,13 +3563,38 @@ pub fn update_me(debug: bool) -> ResultType<()> {
     if !is_installed {
         bail!("{} is not installed.", &app_name);
     }
-    installer_shell::check_install_source(Path::new(&src_exe), &path, &path)?;
-    let rev = app_name == "RustDeskRev";
-    let is_msi = get_windows_installer_state(&subkey)?;
-    if rev && (is_msi == Some(true) || get_reg_of(&subkey, "InstallLocation").is_empty()) {
-        bail!("A registered EXE installation is required");
-    }
+    let is_msi = is_msi_installed().ok();
     let reg_msi_key = get_reg_msi_key(&subkey, is_msi)?;
+
+    let app_exe_name = &format!("{}.exe", &app_name);
+    // NOTE: The pids below are matched by command line, which can silently come
+    // back empty even while the processes are running:
+    // - a 32-bit build cannot read the command line of a 64-bit process, so it
+    //   shells out to `wmic` instead (#11638), and `wmic` is no longer installed
+    //   by default since Windows 11 24H2;
+    // - a non-elevated process cannot read the command line of an elevated one.
+    // The `taskkill` in the commands below matches by image name and is not
+    // affected, but `*_sessions` are then empty, so `_restore_session_guard`
+    // silently restores nothing and the update leaves the user without a tray
+    // icon and main window until the app is launched again. Reading the command
+    // line through `NtQueryInformationProcess` instead would fix the queries for
+    // every caller.
+    let main_window_pids =
+        crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[]);
+    let main_window_sessions = main_window_pids
+        .iter()
+        .map(|pid| get_session_id_of_process(pid.as_u32()))
+        .flatten()
+        .collect::<Vec<_>>();
+    kill_process_by_pids(&app_exe_name, main_window_pids)?;
+    let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"]);
+    let tray_sessions = tray_pids
+        .iter()
+        .map(|pid| get_session_id_of_process(pid.as_u32()))
+        .flatten()
+        .collect::<Vec<_>>();
+    kill_process_by_pids(&app_exe_name, tray_pids)?;
+    let is_service_running = is_self_service_running();
 
     let mut version_major = "0";
     let mut version_minor = "0";
@@ -3625,7 +3613,7 @@ pub fn update_me(debug: bool) -> ResultType<()> {
     let size = get_directory_size_kb(&path);
     let build_date = crate::BUILD_DATE;
     // Use the icon in the previous installation directory if possible.
-    let display_icon = if rev { exe.clone() } else { get_custom_icon("", &exe).unwrap_or(exe.to_string()) };
+    let display_icon = get_custom_icon("", &exe).unwrap_or(exe.to_string());
 
     fn get_reg_cmd(
         subkey: &str,
@@ -3681,47 +3669,6 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         };
         format!("{}{}", reg_cmd_main, reg_cmd_msi)
     };
-
-    if rev {
-        // The recovery guard owns only the backup and service/session lifecycle.
-        // File installation and registry changes use the native installer runner.
-        validate_install_value(&path)?;
-        validate_install_value(&src_exe)?;
-        let copy = copy_exe_cmd(&src_exe, &exe, &path)?;
-        let cmds = format!(
-            "chcp 65001\r\n{copy}\r\n{reg_cmd}\r\nreg add {subkey} /f /v RevProductVersion /t REG_SZ /d \"{version}\" || exit /b 1"
-        );
-        return native_install::update(&path, || run_cmds(cmds, false, "update"));
-    }
-    let app_exe_name = &format!("{}.exe", &app_name);
-    // NOTE: The pids below are matched by command line, which can silently come
-    // back empty even while the processes are running:
-    // - a 32-bit build cannot read the command line of a 64-bit process, so it
-    //   shells out to `wmic` instead (#11638), and `wmic` is no longer installed
-    //   by default since Windows 11 24H2;
-    // - a non-elevated process cannot read the command line of an elevated one.
-    // The `taskkill` in the commands below matches by image name and is not
-    // affected, but `*_sessions` are then empty, so `_restore_session_guard`
-    // silently restores nothing and the update leaves the user without a tray
-    // icon and main window until the app is launched again. Reading the command
-    // line through `NtQueryInformationProcess` instead would fix the queries for
-    // every caller.
-    let main_window_pids =
-        crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[]);
-    let main_window_sessions = main_window_pids
-        .iter()
-        .map(|pid| get_session_id_of_process(pid.as_u32()))
-        .flatten()
-        .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, main_window_pids)?;
-    let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"]);
-    let tray_sessions = tray_pids
-        .iter()
-        .map(|pid| get_session_id_of_process(pid.as_u32()))
-        .flatten()
-        .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, tray_pids)?;
-    let is_service_running = is_self_service_running();
 
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
     let restore_service_cmd = if is_service_running {

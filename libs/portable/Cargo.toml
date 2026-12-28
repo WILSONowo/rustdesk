@@ -8,14 +8,11 @@ description = "RustDesk Remote Desktop"
 
 build = "build.rs"
 
-[features]
-rev-installer = []
-
 [dependencies]
 brotli = "3.4"
 dirs = "5.0"
 md5 = "0.7"
-winapi = { version = "0.3", features = ["winbase", "libloaderapi", "shlobj", "shellapi", "sddl", "bcrypt", "wincrypt", "synchapi", "fileapi", "handleapi", "processthreadsapi", "winuser"] }
+winapi = { version = "0.3", features = ["winbase", "libloaderapi"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [
@@ -32,7 +29,7 @@ native-windows-gui = {version = "1.0", default-features = false, features = ["an
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
 ProductName = "RustDeskRev"
-OriginalFilename = "RustDeskRev.exe"
+OriginalFilename = "RustDeskRev-Setup.exe"
 FileDescription = "RustDeskRev Remote Desktop"
 #ProductVersion = ""
 

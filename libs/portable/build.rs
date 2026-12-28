@@ -24,16 +24,12 @@ fn main() {
                 winapi::um::winnt::SUBLANG_ENGLISH_US,
             ))
             .set_manifest_file("../../res/manifest.xml");
-        #[cfg(feature = "rev-installer")]
         {
-            let manifest = include_str!("../../res/manifest.xml");
-            if !manifest.contains("requestedExecutionLevel") {
-                let xml=manifest.replace("</assembly>", r#"<trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo></assembly>"#);
-                let file = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
-                    .join("rev.manifest");
-                std::fs::write(&file, xml).unwrap();
-                res.set_manifest_file(file.to_str().unwrap());
-            }
+            println!("cargo:rerun-if-changed=../../PRODUCT_VERSION");
+            println!("cargo:rerun-if-changed=data.bin");
+            println!("cargo:rerun-if-changed=app_metadata.toml");
+            println!("cargo:rerun-if-changed=../../res/manifest.xml");
+            println!("cargo:rerun-if-changed=../../res/icon.ico");
             let v = include_str!("../../PRODUCT_VERSION").trim();
             let n = v
                 .split('.')

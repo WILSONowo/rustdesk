@@ -1,4 +1,4 @@
-# RustDeskRev 1.0.5 构建与复核
+# RustDeskRev 1.0.6 构建与复核
 
 以下命令以解压后的 RustDeskRev-Source 为根目录。每个平台使用独立工作目录及 vcpkg 安装根。构建时使用已按锁文件准备好的离线依赖。下面也给出在线准备依赖的常规入口。时间、编译路径、工作区换行和签名会改变二进制哈希。Windows 导出源码归档时使用 git -c core.autocrlf=false -c core.eol=lf archive。Go 的 API 从整个 ./cmd 包构建，保持与发行构建相同的包路径。
 
@@ -107,23 +107,23 @@ mkdir -p "$jni"
 cp target/aarch64-linux-android/release/liblibrustdesk.so "$jni/librustdesk.so"
 cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$jni/"
 cd flutter
-flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.5 --build-number=89
+flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.6 --build-number=90
 apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 ~~~
 
-用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.0.5+89，按 ABI 拆分后的 ARM64 versionCode 为 2089，包名为 top.nekoarc.rustdesk.rev。
+用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.0.6+90，按 ABI 拆分后的 ARM64 versionCode 为 2090，包名为 top.nekoarc.rustdesk.rev。
 
 ## Windows x64
 
-在编译原生库前指定一次 `SOURCE_DATE_EPOCH`，两个离线 EXE 与 MSI 打包时必须沿用同一值。本次发行使用 `1798444800`，对应 `2026-12-28T08:00:00Z`。新构建可用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()` 取值并记录。打包脚本会检查 DLL 中的时间，缺失或不一致会终止打包。
+在编译原生库前指定一次 `SOURCE_DATE_EPOCH`，EXE 与 MSI 打包时必须沿用同一值。本地测试构建使用 `1798467400`，对应 `2026-12-28T14:16:40Z`。新构建可用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()` 取值并记录。打包脚本会检查 DLL 中的时间，缺失或不一致会终止打包。
 
 标准环境可用带 C++ 桌面开发负载的 Visual Studio、x64 MSVC、Windows SDK、ATL、LLVM/libclang、NASM、Ninja、Flutter、Rust MSVC 和已引导的 vcpkg。配置 VCPKG_ROOT、LIBCLANG_PATH 与 PATH。在开发者 PowerShell 中进入独立的 client 目录后执行。确保 Flutter 插件链接可创建。
 
 ~~~powershell
 $env:RUSTUP_TOOLCHAIN = '1.90.0-x86_64-pc-windows-msvc'
-$env:SOURCE_DATE_EPOCH = '1798444800'
+$env:SOURCE_DATE_EPOCH = '1798467400'
 $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
 $env:VCPKG_HOST_TRIPLET = 'x64-windows-static'
@@ -152,47 +152,28 @@ Windows x64 的虚拟显示驱动 USB Mobile Monitor IDD 由 Amyuni Technologies
 python -B tools/multipath/stage_amyuni.py usbmmidd_v2.zip "$env:WIN_STAGE"
 ```
 
-Windows 两个离线 EXE 使用同一份校验后的程序文件。原生安装器由 libs/portable 的 rev-installer 模式打包，使用 Python Brotli 和锁定的离线 Cargo 依赖。迁移工具仍使用 ZIP。准备 Go 1.26.12、Python 3、Windows SDK 的 rc.exe、MSVC cvtres.exe 和 objcopy。工具在系统临时目录构建。WIN_STAGE 指向完整的 Windows 发行目录，包含 DLL、Flutter data、虚拟显示组件和 LICENCE。ZIP 将同一目录以 rustdeskrev-1.0.5-x86_64 为顶层目录打包。不要把配置、恢复点或安装程序放入 WIN_STAGE。
+在独立构建目录中运行 Windows 打包。WIN_STAGE 指向当前发行的程序文件，包含 DLL、Flutter data、虚拟显示组件及许可文件。先校验载荷，再由 libs/portable 生成 EXE。打包需要 Python 的 brotli 模块。Windows 安装、覆盖、卸载及服务恢复使用上游 1.5.5 流程。Setup 保留 Rev 的文件名、产品身份和更新签名。自解压器的生成文件位于 libs/portable。
+
+MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.0.6.0，应用版本 1.0.6。
 
 ~~~powershell
-$env:SOURCE_DATE_EPOCH = '1798444800'
-Push-Location tools/release
-go test -mod=readonly -count=1 ./...
-go test -mod=readonly -count=1 -tags migration ./...
-go test -mod=readonly -count=1 -tags nativeguard ./...
-go test -mod=readonly -count=1 -tags msirecovery ./...
-go vet -mod=readonly ./...
-go vet -mod=readonly -tags migration ./...
-Pop-Location
 python -B tools/release/package.py "$env:WIN_STAGE" dist
-python -B tools/release/package.py "$env:WIN_STAGE" dist --migration
+python -B tools/multipath/package_msi.py "$env:WIN_STAGE" dist --wix-dir "$env:WIX_DIR" --actions "$env:ACTIONS"
 ~~~
 
-最后一条只用于一次性迁移。普通安装器在临时工作区生成 Brotli 数据、SHA256 文件清单和仅负责备份恢复与就绪检查的 nativeguard。使用原生 Flutter 安装页与 Rust 文件安装命令。发布名与旧版查新接口一致。对两个 EXE 用 `--verify` 检查内嵌载荷，再逐文件比对 ZIP、MSI 提取结果。Windows 未签名。首次从 1.0.0 手动升级。后续版本按[更新说明](../../tools/release/UPDATES.zh-CN.md)验证和分发。使用相同通道覆盖，保留服务状态和路径。
+分别比对 EXE、MSI 与 ZIP 的实际文件。用[客户端更新说明](../../tools/release/UPDATES.zh-CN.md)核验签名和同渠道升级。
 
-在 Linux x64 构建首发迁移程序。Go 测试使用一次性目录，CLI 回归在普通用户的隔离容器内进行。此工具仅用于从原版迁移。后续在原 Linux 包管理器更新。
+Linux 发行包在 Debian 12 的干净打包环境内生成。依赖 dpkg、file、Python 3、rpm、rpm2cpio、cpio、squashfs-tools、binutils、desktop-file-utils。准备 [AppImage type-2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/continuous) 的 runtime-x86_64，实测版本对应 `fedfad51acc2860b2916a1eef32ba4a500ff31ef`。continuous 标签会变化，脚本只接受下列 SHA-256。完整交付包现有 AppImage 的前 944632 字节也是这份运行时，若要复现可用 `head -c 944632` 提取并校验。
 
-~~~bash
-cd client/tools/release
-CGO_ENABLED=0 go test -mod=readonly -tags migration -count=1 ./...
-CGO_ENABLED=0 go build -mod=readonly -tags migration -buildvcs=false -trimpath -ldflags="-s -w -X main.version=1.0.5" -o /tmp/rustdeskrev-migrate .
-python3 -B test_linux.py /tmp/rustdeskrev-migrate
-~~~
-
-Linux 发行包与 Windows MSI 都在 Debian 12 的干净打包环境内生成。依赖 dpkg、file、Python 3、rpm、rpm2cpio、cpio、wixl、msitools、cabextract、squashfs-tools、binutils、desktop-file-utils。准备 [AppImage type-2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/continuous) 的 runtime-x86_64，实测版本对应 `fedfad51acc2860b2916a1eef32ba4a500ff31ef`。continuous 标签会变化，脚本只接受下列 SHA-256。完整交付包现有 AppImage 的前 944632 字节也是这份运行时，若要复现可用 `head -c 944632` 提取并校验。
-
-在 client 根目录执行以下命令。RUNTIME、BUNDLE、WIN_STAGE 分别指向已核实的运行时文件、完整 Linux bundle、可在 Debian 内访问的完整 Windows 暂存目录。输出目录中不能已有同名文件。
+在 client 根目录执行以下命令。RUNTIME、BUNDLE 分别指向已核实的运行时文件和完整 Linux bundle。输出目录中不能已有同名文件。
 
 ~~~bash
 printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 "$RUNTIME" | sha256sum -c -
 python3 -B tools/multipath/test_release_payload.py
 python3 tools/multipath/package_linux.py "$BUNDLE" "$RUNTIME" dist
-export SOURCE_DATE_EPOCH=1798444800
-(cd tools/release && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -tags msirecovery -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui -X main.version=1.0.5" -o ../../resume.exe .)
-python3 tools/multipath/package_msi.py "$WIN_STAGE" dist --recovery resume.exe
 ~~~
 
-MSI 采用安装产品版本 2.0.5，以便从 1.5.12 等试用包升级。应用名与界面仍显示 1.0.5。Debian 和 RPM 包的 Epoch 均为 1。后续 MSI 必须继续提高产品版本并同步调整文件标识。MSI 用独立的 UpgradeCode、64 位组件、安装状态、协议和服务。保留 R2 的默认目录方式，配置 REINSTALLMODE=amus，要求完整重写本应用的文件，使用内嵌的固定恢复助手执行事务内服务检查，按原会话恢复界面。验证阶段检查安装表并用 msiextract 比对原文件。DEB、RPM 的系统服务单元默认不启用。AppImage 不安装服务。后续发布同步更新不带末尾换行的 PRODUCT_VERSION、Flutter 版本和构建号、Windows 资源、诊断接收版本列表、文件摘要与分发说明。后端先放行新版本。保留已有版本用于升级和回退测试。
+DEB、RPM 保留 Epoch 1。在 systemd 上安装或升级会启用并启动 rustdeskrev 服务，卸载时停止并禁用。服务单元取自 res/rustdesk.service，使用 Rev 的名称和目录。AppImage 免安装。版本更新须同步不带末尾换行的 PRODUCT_VERSION、Flutter 版本和构建号、诊断接收版本列表及分发说明。
 
 ## 管理前端和账号 API
 

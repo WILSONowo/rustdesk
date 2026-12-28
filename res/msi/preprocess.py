@@ -96,6 +96,8 @@ def make_parser():
         default="Purslane Tech Pte. Ltd.",
         help="The app manufacturer.",
     )
+    parser.add_argument("--build-date", help="Build timestamp from the verified Windows payload.")
+    parser.add_argument("--upgrade-code", type=uuid.UUID, help="Existing MSI product family.")
     return parser
 
 
@@ -243,7 +245,7 @@ def put_app_exe_on_media2():
 
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
-        upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
+        upgrade_code = args.upgrade_code or uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
 
         indent = g_indent_unit * 1
         to_insert_lines = [
@@ -488,9 +490,9 @@ def init_global_vars(dist_dir, app_name, args):
             raise ValueError(f"Invalid revision version: {args.revision_version}")    
         g_version = f"{g_version}.{args.revision_version}"
 
-    g_build_date = read_process_output("--build-date")
+    g_build_date = args.build_date or read_process_output("--build-date")
     build_date_pattern = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
-    if not build_date_pattern.match(g_build_date):
+    if not (build_date_pattern.fullmatch(g_build_date) or re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", g_build_date)):
         print(f"Error: build date {g_build_date} not found in {dist_app}")
         return False
 

@@ -34,24 +34,8 @@ Categories=Network;RemoteAccess;
 StartupWMClass=Rustdeskrev
 MimeType=x-scheme-handler/rustdeskrev;
 """
-UNIT = """[Unit]
-Description=RustDeskRev remote desktop service
-After=network.target systemd-user-sessions.service
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/rustdeskrev --service
-ExecStopPost=-/usr/share/rustdeskrev/rustdeskrev --repair-privacy-mode
-KillMode=mixed
-TimeoutStopSec=30
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=100000
-Environment="PULSE_LATENCY_MSEC=60" "PIPEWIRE_LATENCY=1024/48000"
-
-[Install]
-WantedBy=multi-user.target
-"""
+UNIT = (ROOT / 'res/rustdesk.service').read_text(encoding='utf-8').replace(
+    'RustDesk', 'RustDeskRev').replace('rustdesk', 'rustdeskrev')
 
 
 def run(*cmd):
@@ -126,19 +110,37 @@ Recommends: xdg-utils, gstreamer1.0-pipewire
 Description: RustDeskRev remote desktop with authenticated adaptive routes
  A separately installed desktop client for self-hosted servers.
 """)
-    # Installation does not grant unattended access. Only stop this service on removal.
-    write(root / 'DEBIAN/prerm', """#!/bin/sh
-set -e
-if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now rustdeskrev.service || true
-fi
-""", 0o755)
-    for name in ('postinst', 'postrm'):
-        write(root / 'DEBIAN' / name, """#!/bin/sh
+    # Follow res/DEBIAN with a package-owned unit and launcher. Do not touch
+    # the stock application's legacy Sciter files or user/system overrides.
+    write(root / 'DEBIAN/preinst', """#!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then
-    systemctl daemon-reload || true
+    case "$1" in
+        install|upgrade) systemctl stop rustdeskrev.service || true ;;
+    esac
 fi
+""", 0o755)
+    write(root / 'DEBIAN/postinst', """#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable rustdeskrev.service
+    systemctl start rustdeskrev.service
+fi
+""", 0o755)
+    write(root / 'DEBIAN/prerm', """#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    case "$1" in
+        remove|upgrade)
+            systemctl stop rustdeskrev.service || true
+            systemctl disable rustdeskrev.service || true
+            ;;
+    esac
+fi
+""", 0o755)
+    write(root / 'DEBIAN/postrm', """#!/bin/sh
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
 """, 0o755)
     run('dpkg-deb', '-Zxz', '-z4', '--threads-max=3', '--root-owner-group', '--build', root, dest)
 
@@ -168,10 +170,19 @@ A separately installed RustDeskRev client for self-hosted servers.
 %install
 mkdir -p "%{{buildroot}}"
 cp -a "{root}/usr" "%{{buildroot}}/"
+%pre
+if [ "$1" = 2 ] && [ -d /run/systemd/system ]; then systemctl stop rustdeskrev.service || :; fi
 %post
-if [ -d /run/systemd/system ]; then systemctl daemon-reload || :; fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable rustdeskrev.service
+    systemctl start rustdeskrev.service
+fi
 %preun
-if [ "$1" = 0 ] && [ -d /run/systemd/system ]; then systemctl disable --now rustdeskrev.service || :; fi
+if [ "$1" = 0 ] && [ -d /run/systemd/system ]; then
+    systemctl stop rustdeskrev.service || :
+    systemctl disable rustdeskrev.service || :
+fi
 %postun
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || :; fi
 %files

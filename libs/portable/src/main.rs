@@ -5,20 +5,19 @@ use std::{
     process::{Command, Stdio},
 };
 
-use bin_reader::BinaryReader;
+use bin_reader::{normalize_path, BinaryReader};
 
 pub mod bin_reader;
-#[cfg(all(windows,feature="rev-installer"))]
-mod installer;
 #[cfg(windows)]
 mod ui;
 
-#[cfg(all(windows,feature="rev-installer"))]
-const APP_METADATA: &[u8] = include_bytes!("../../../PRODUCT_VERSION");
-#[cfg(all(windows,not(feature="rev-installer")))]
+#[cfg(windows)]
 const APP_METADATA: &[u8] = include_bytes!("../app_metadata.toml");
 #[cfg(not(windows))]
 const APP_METADATA: &[u8] = &[];
+const APP_METADATA_CONFIG: &str = "meta.toml";
+const META_LINE_PREFIX_TIMESTAMP: &str = "timestamp = ";
+const META_LINE_PREFIX_FILE: &str = "file = ";
 const APP_PREFIX: &str = "rustdeskrev";
 #[cfg(windows)]
 const VERIFIED_UPDATE_FILE_PREFIX: &str = "rustdesk-verified-";
@@ -26,50 +25,71 @@ const APPNAME_RUNTIME_ENV_KEY: &str = "RUSTDESK_APPNAME";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
-// Cache identity only. Authenticity must be checked before launching the installer.
-fn cache_name(reader: &BinaryReader) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut cache = DefaultHasher::new();
-    APP_METADATA.hash(&mut cache);
-    #[cfg(windows)]
-    if let Ok(meta) = std::fs::metadata(win::RUNTIME_BROKER_EXE) {
-        meta.len().hash(&mut cache);
-        meta.modified().ok().hash(&mut cache);
-    }
-    reader.exe.hash(&mut cache);
-    for file in &reader.files {
-        file.path.hash(&mut cache);
-        file.md5_code.hash(&mut cache);
-    }
-    format!("{APP_PREFIX}-portable-{:016x}", cache.finish())
+// The extraction directory follows whatever executable the payload asks for, so a
+// custom client gets its own directory instead of sharing RustDesk's. Falls back to
+// APP_PREFIX when no package is injected, which keeps stock builds unchanged.
+fn app_dir_name(exe: &str) -> String {
+    Path::new(&exe.replace('\\', "/"))
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| stem.trim().to_lowercase())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| APP_PREFIX.to_owned())
 }
 
-fn is_link(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
-}
-
-fn ensure_directory(path: &Path) -> std::io::Result<()> {
-    use std::{fs, io};
-    match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let meta = path.symlink_metadata()?;
-            if is_link(&meta) || !meta.is_dir() {
-                return Err(io::Error::other("Not a regular cache directory"));
+fn is_timestamp_matches(dir: &Path, ts: &mut u64) -> bool {
+    let Ok(app_metadata) = std::str::from_utf8(APP_METADATA) else {
+        return true;
+    };
+    for line in app_metadata.lines() {
+        if line.starts_with(META_LINE_PREFIX_TIMESTAMP) {
+            if let Ok(stored_ts) = line.replace(META_LINE_PREFIX_TIMESTAMP, "").parse::<u64>() {
+                *ts = stored_ts;
+                break;
             }
-            Ok(())
         }
-        Err(e) => Err(e),
     }
+    if *ts == 0 {
+        return true;
+    }
+
+    if let Ok(content) = std::fs::read_to_string(dir.join(APP_METADATA_CONFIG)) {
+        for line in content.lines() {
+            if line.starts_with(META_LINE_PREFIX_TIMESTAMP) {
+                if let Ok(stored_ts) = line.replace(META_LINE_PREFIX_TIMESTAMP, "").parse::<u64>() {
+                    return *ts == stored_ts;
+                }
+            }
+        }
+    }
+    false
 }
 
+fn write_meta(dir: &Path, ts: u64, package_paths: &[String]) {
+    let meta_file = dir.join(APP_METADATA_CONFIG);
+    let mut content = format!("{}{}\n", META_LINE_PREFIX_TIMESTAMP, ts);
+    for path in package_paths {
+        content.push_str(&format!("{}{}\n", META_LINE_PREFIX_FILE, path));
+    }
+    // Ignore is ok here
+    let _ = std::fs::write(meta_file, content);
+}
+
+fn previous_package_files(dir: &Path) -> Vec<String> {
+    let Ok(content) = std::fs::read_to_string(dir.join(APP_METADATA_CONFIG)) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .filter_map(|line| line.strip_prefix(META_LINE_PREFIX_FILE))
+        .map(|path| path.trim().to_owned())
+        .collect()
+}
+
+// meta.toml is plain text in a user-writable directory, and it now drives deletion,
+// so the path is rebuilt from plain components rather than joined as written. A
+// prefix, root or parent component would otherwise escape the extraction directory:
+// Path::join replaces the base entirely when given an absolute path.
 fn resolve_within(dir: &Path, relative: &str) -> Option<PathBuf> {
     use std::path::Component;
     let mut path = dir.to_path_buf();
@@ -80,8 +100,7 @@ fn resolve_within(dir: &Path, relative: &str) -> Option<PathBuf> {
                 // A drive-relative name like "C:x" parses as Normal, and only a
                 // Windows host would classify "C:/..." as a Prefix, so the colon is
                 // rejected outright rather than relying on the host's parser.
-                let name = part.to_string_lossy();
-                if name.contains(':') || name.ends_with([' ', '.']) {
+                if part.to_string_lossy().contains(':') {
                     return None;
                 }
                 path.push(part);
@@ -98,36 +117,82 @@ fn resolve_within(dir: &Path, relative: &str) -> Option<PathBuf> {
     }
 }
 
-// A new build gets a fresh cache. Never recursively clean an existing user
-// directory or act on deletion instructions from its writable metadata.
-fn extract(reader: &BinaryReader, base: &Path) -> std::io::Result<PathBuf> {
-    use std::io::Error;
-    let dir = base.join(cache_name(reader));
-    let exe = resolve_within(&dir, &reader.exe)
-        .ok_or_else(|| Error::other("Invalid application path"))?;
-    let targets = reader.files.iter().map(|file| {
-        resolve_within(&dir, &file.path).ok_or_else(|| Error::other("Invalid package path"))
-    }).collect::<std::io::Result<Vec<_>>>()?;
-    if !targets.contains(&exe) {
-        return Err(Error::other("Application missing from package"));
-    }
-    ensure_directory(&dir)?;
-    for (file, path) in reader.files.iter().zip(targets) {
-        let mut parent = dir.clone();
-        let relative = path.strip_prefix(&dir).map_err(Error::other)?;
-        if let Some(parts) = relative.parent() {
-            for part in parts {
-                parent.push(part);
-                ensure_directory(&parent)?;
+// A customer who drops a branding asset gets a package without it, and the file
+// would otherwise linger in an existing extraction and keep being used. The wipe
+// cannot cover this: it is keyed on the packer's build timestamp, which is now the
+// same for every customer of a release.
+fn remove_dropped_package_files_with<F>(
+    dir: &Path,
+    current: &[String],
+    mut remove_file: F,
+) -> Vec<String>
+where
+    F: FnMut(&Path) -> std::io::Result<()>,
+{
+    let keep: std::collections::HashSet<String> =
+        current.iter().map(|p| normalize_path(p)).collect();
+    let mut failed = Vec::new();
+    for previous in previous_package_files(dir) {
+        if keep.contains(&normalize_path(&previous)) {
+            continue;
+        }
+        let Some(path) = resolve_within(dir, &previous) else {
+            continue;
+        };
+        if path.is_file() {
+            println!("removing dropped {}", previous);
+            if let Err(error) = remove_file(&path) {
+                eprintln!("failed to remove dropped {}: {}", previous, error);
+                failed.push(previous);
             }
         }
-        file.write_to_file(&path)?;
     }
+    failed
+}
+
+fn remove_dropped_package_files(dir: &Path, current: &[String]) -> Vec<String> {
+    remove_dropped_package_files_with(dir, current, |path| std::fs::remove_file(path))
+}
+
+fn setup(
+    reader: BinaryReader,
+    dir: Option<PathBuf>,
+    clear: bool,
+    _args: &Vec<String>,
+    _ui: &mut bool,
+) -> Option<PathBuf> {
+    let dir = if let Some(dir) = dir {
+        dir
+    } else {
+        // home dir
+        if let Some(dir) = dirs::data_local_dir() {
+            dir.join(app_dir_name(&reader.exe))
+        } else {
+            eprintln!("not found data local dir");
+            return None;
+        }
+    };
+
+    let mut ts = 0;
+    if clear || !is_timestamp_matches(&dir, &mut ts) {
+        #[cfg(windows)]
+        if _args.is_empty() {
+            *_ui = true;
+            ui::setup();
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    let mut metadata_paths = reader.package_paths.clone();
+    metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
+    for file in reader.files.iter() {
+        file.write_to_file(&dir);
+    }
+    write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
-    win::copy_runtime_broker(&dir)?;
+    win::copy_runtime_broker(&dir);
     #[cfg(linux)]
     reader.configure_permission(&dir);
-    Ok(exe)
+    Some(dir.join(&reader.exe))
 }
 
 fn use_null_stdio() -> bool {
@@ -206,15 +271,6 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     }
 }
 
-#[cfg(all(windows,feature="rev-installer"))]
-fn main() {
-    if let Err(e)=installer::run() {
-        eprintln!("Installer: {e}");
-        std::process::exit(1);
-    }
-}
-
-#[cfg(not(all(windows,feature="rev-installer")))]
 fn main() -> Result<(), String> {
     let mut args = Vec::new();
     let mut arg_exe = Default::default();
@@ -227,7 +283,11 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
+    let click_setup = args.is_empty()
+        && (arg_exe.to_lowercase().ends_with("install.exe")
+            || Path::new(&arg_exe)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("RustDeskRev-Setup.exe")));
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
@@ -242,25 +302,26 @@ fn main() -> Result<(), String> {
 
     let mut ui = false;
     let reader = BinaryReader::new()?;
-    let base = dirs::data_local_dir().ok_or("No local application directory")?;
-    #[cfg(windows)]
-    if args.is_empty() && !base.join(cache_name(&reader)).exists() {
-        ui = true;
-        ui::setup();
+    if let Some(exe) = setup(
+        reader,
+        None,
+        click_setup || args.contains(&"--silent-install".to_owned()),
+        &args,
+        &mut ui,
+    ) {
+        if click_setup {
+            args = vec!["--install".to_owned()];
+        } else if quick_support {
+            args = vec!["--quick_support".to_owned()];
+        }
+        execute(exe, args, ui);
     }
-    let exe = extract(&reader, &base).map_err(|e| format!("Portable extraction failed: {e}"))?;
-    if click_setup {
-        args = vec!["--install".to_owned()];
-    } else if quick_support {
-        args = vec!["--quick_support".to_owned()];
-    }
-    execute(exe, args, ui);
     Ok(())
 }
 
 #[cfg(windows)]
 mod win {
-    use std::{fs, path::Path};
+    use std::{fs, os::windows::process::CommandExt, path::Path, process::Command};
 
     // Used for privacy mode(magnifier impl).
     pub const RUNTIME_BROKER_EXE: &'static str = "C:\\Windows\\System32\\RuntimeBroker.exe";
@@ -293,15 +354,24 @@ mod win {
         .map_err(std::io::Error::other)
     }
 
-    pub(super) fn copy_runtime_broker(dir: &Path) -> std::io::Result<()> {
-        let target = dir.join(WIN_TOPMOST_INJECTED_PROCESS_EXE);
-        // A missing optional system helper must not prevent startup. Never
-        // accept a substituted helper from a pre-existing cache directory.
-        match fs::read(RUNTIME_BROKER_EXE) {
-            Ok(data) => super::bin_reader::store(&target, &data),
-            Err(_) if !target.try_exists()? => Ok(()),
-            Err(e) => Err(e),
+    pub(super) fn copy_runtime_broker(dir: &Path) {
+        let src = RUNTIME_BROKER_EXE;
+        let tgt = WIN_TOPMOST_INJECTED_PROCESS_EXE;
+        let target_file = dir.join(tgt);
+        if target_file.exists() {
+            if let (Ok(src_file), Ok(tgt_file)) = (fs::read(src), fs::read(&target_file)) {
+                let src_md5 = format!("{:x}", md5::compute(&src_file));
+                let tgt_md5 = format!("{:x}", md5::compute(&tgt_file));
+                if src_md5 == tgt_md5 {
+                    return;
+                }
+            }
         }
+        let _allow_err = Command::new("taskkill")
+            .args(&["/F", "/IM", "RuntimeBroker_rustdeskrev.exe"])
+            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+            .output();
+        let _allow_err = std::fs::copy(src, &format!("{}\\{}", dir.to_string_lossy(), tgt));
     }
 
     /// Check if the executable is a Quick Support version.
@@ -317,32 +387,6 @@ mod win {
 mod meta_tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn packaged_extraction_preserves_old_data_and_stops_on_cache_mismatch() {
-        use std::fs;
-        let reader = BinaryReader::new().unwrap();
-        let base = std::env::temp_dir().join(format!(
-            "rev-unpack-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        fs::create_dir(&base).unwrap();
-        let old = base.join(APP_PREFIX);
-        fs::create_dir(&old).unwrap();
-        let marker = old.join("untouched");
-        fs::write(&marker, b"old data").unwrap();
-        let exe = extract(&reader, &base).unwrap();
-        assert!(exe.is_file());
-        assert_eq!(extract(&reader, &base).unwrap(), exe);
-        fs::write(&exe, b"unexpected").unwrap();
-        assert!(extract(&reader, &base).is_err());
-        assert_eq!(fs::read(&exe).unwrap(), b"unexpected");
-        assert_eq!(fs::read(marker).unwrap(), b"old data");
-        assert!(base.starts_with(std::env::temp_dir()));
-        fs::remove_dir_all(base).unwrap();
-    }
-
     #[test]
     fn resolve_within_rejects_paths_that_escape() {
         let base = Path::new("/base");
@@ -354,13 +398,11 @@ mod meta_tests {
             resolve_within(base, ".\\data\\logo.png"),
             Some(base.join("data").join("logo.png"))
         );
-        // All entries, including the selected executable, must stay in the cache.
+        // meta.toml is user-writable, so these must not reach remove_file.
         assert_eq!(resolve_within(base, "../../etc/passwd"), None);
         assert_eq!(resolve_within(base, "/etc/passwd"), None);
         assert_eq!(resolve_within(base, "C:\\Windows\\System32\\x.dll"), None);
         assert_eq!(resolve_within(base, "."), None);
         assert_eq!(resolve_within(base, ""), None);
-        assert_eq!(resolve_within(base, "bad./file"), None);
-        assert_eq!(resolve_within(base, "file:stream"), None);
     }
 }

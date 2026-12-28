@@ -653,39 +653,9 @@ pub fn is_installed_lower_version() -> bool {
     return false;
     #[cfg(windows)]
     {
-        use crate::platform::windows::get_reg;
-        // Never let a stale marker advertise an upgrade over a newer installation.
-        let mut found = false;
-        for field in ["RevProductVersion", "DisplayVersion", "Version"] {
-            let value = get_reg(field);
-            if !value.is_empty() {
-                found = true;
-                if !newer_product_version(crate::PRODUCT_VERSION, &value) {
-                    return false;
-                }
-            }
-        }
-        found
+        let b = crate::platform::windows::get_reg("BuildDate");
+        return crate::BUILD_DATE.cmp(&b).is_gt();
     }
-}
-
-#[cfg(any(windows, test))]
-fn newer_product_version(running: &str, installed: &str) -> bool {
-    fn parse(s: &str) -> Option<[u16; 3]> {
-        let mut parts = s.split('.');
-        let mut numbers = [0; 3];
-        for n in &mut numbers {
-            let part = parts.next()?;
-            if !part.bytes().all(|b| b.is_ascii_digit())
-                || (part.len() > 1 && part.starts_with('0'))
-            {
-                return None;
-            }
-            *n = part.parse().ok()?;
-        }
-        parts.next().is_none().then_some(numbers)
-    }
-    matches!((parse(running), parse(installed)), (Some(a), Some(b)) if a > b)
 }
 
 #[inline]
@@ -1844,22 +1814,7 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer_product_version, validate_windows_service_video_save_directory};
-
-    #[test]
-    fn only_newer_product_releases_need_an_update() {
-        for installed in ["1.0.0", "1.5.5", "", "1", "0.1.0-preview", "+0.1.2"] {
-            assert!(!newer_product_version("1.0.0", installed));
-        }
-        for prior in ["1.0.3", "1.0.4"] {
-            assert!(newer_product_version("1.0.5", prior));
-        }
-        for prior in ["1.0.5", "1.0.6", "1.0.05"] {
-            assert!(!newer_product_version("1.0.5", prior));
-        }
-        assert!(newer_product_version("1.10.0", "1.9.9"));
-        assert!(!newer_product_version("1.9.9", "1.10.0"));
-    }
+    use super::validate_windows_service_video_save_directory;
 
     #[test]
     fn validate_service_video_save_directory() {

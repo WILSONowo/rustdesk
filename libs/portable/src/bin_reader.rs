@@ -6,9 +6,7 @@ use std::{
 };
 
 // The generic payload, shared by every customer and compiled in once per release.
-#[cfg(all(windows,feature="rev-installer"))]
-const BIN_DATA: &[u8] = include_bytes!(concat!(env!("REV_NATIVE_DIR"),"/data.bin"));
-#[cfg(all(windows,not(feature="rev-installer")))]
+#[cfg(windows)]
 const BIN_DATA: &[u8] = include_bytes!("../data.bin");
 
 // The per-customer payload, injected into the RCDATA resource after the template
@@ -33,18 +31,22 @@ pub(crate) struct BinaryData {
 pub(crate) struct BinaryReader {
     pub files: Vec<BinaryData>,
     pub exe: String,
+    // Paths supplied by the per-customer package. Recorded so that a file dropped
+    // from a later package -- a logo the customer removed, say -- can be deleted
+    // from an existing extraction, which the timestamp wipe no longer covers now
+    // that the packer is built once per release rather than once per customer.
+    pub package_paths: Vec<String>,
 }
 
 impl BinaryReader {
     pub fn new() -> Result<Self, String> {
-        #[cfg(all(windows, feature="rev-installer"))]
-        let package = Default::default(); // A release never accepts injected customer resources.
-        #[cfg(not(all(windows, feature="rev-installer")))]
         let package = read_package()?;
+        let package_paths = package.0.iter().map(|f| f.path.clone()).collect();
         let (files, exe) = merge(read_embedded()?, package);
         Ok(Self {
             files,
             exe,
+            package_paths,
         })
     }
 }
@@ -198,59 +200,37 @@ fn read_resource(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-// Do not truncate existing files, including hard links. The caller aborts on
-// errors instead of launching a mixture of old and new binaries.
-pub(crate) fn store(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind, Write};
-    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut output) => {
-            if let Err(e) = output.write_all(data).and_then(|_| output.flush()) {
-                drop(output);
-                let _ = fs::remove_file(path);
-                return Err(e);
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let meta = path.symlink_metadata()?;
-            if !super::is_link(&meta) && meta.is_file() && meta.len() == data.len() as u64
-                && fs::read(path)? == data
-            {
-                return Ok(());
-            }
-            Err(Error::other("Unexpected existing file in portable cache"))
-        }
-        Err(e) => Err(e),
-    }
-}
-
 impl BinaryData {
-    pub fn write_to_file(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::{Error, ErrorKind};
-        const LIMIT: u64 = 128 * 1024 * 1024;
-        // Fast path for this build's immutable files. The embedded digest
-        // checks cache consistency only, not the publisher of the package.
-        match path.symlink_metadata() {
-            Ok(meta) => {
-                if super::is_link(&meta) || !meta.is_file() || meta.len() > LIMIT {
-                    return Err(Error::other("Invalid portable cache entry"));
-                }
-                if format!("{:x}", md5::compute(fs::read(path)?)).as_bytes() == self.md5_code {
-                    return Ok(());
-                }
-                return Err(Error::other("Portable cache mismatch"));
+    fn decompress(&self) -> Vec<u8> {
+        let cursor = Cursor::new(self.raw);
+        let mut decoder = brotli::Decompressor::new(cursor, BUF_SIZE);
+        let mut buf = Vec::new();
+        decoder.read_to_end(&mut buf).ok();
+        buf
+    }
+
+    pub fn write_to_file(&self, prefix: &Path) {
+        let p = prefix.join(&self.path);
+        if let Some(parent) = p.parent() {
+            if !parent.exists() {
+                let _ = fs::create_dir_all(parent);
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
         }
-        let mut data = Vec::new();
-        brotli::Decompressor::new(Cursor::new(self.raw), BUF_SIZE)
-            .take(LIMIT + 1)
-            .read_to_end(&mut data)?;
-        if data.len() as u64 > LIMIT || format!("{:x}", md5::compute(&data)).as_bytes() != self.md5_code {
-            return Err(Error::other("Invalid portable payload"));
+        if p.exists() {
+            // check md5
+            let f = fs::read(p.clone()).unwrap_or_default();
+            let digest = format!("{:x}", md5::compute(&f));
+            let md5_record = String::from_utf8_lossy(self.md5_code);
+            if digest == md5_record {
+                // same, skip this file
+                println!("skip {}", &self.path);
+                return;
+            } else {
+                println!("writing {}", p.display());
+                println!("{} -> {}", md5_record, digest)
+            }
         }
-        store(path, &data)
+        let _ = fs::write(p, self.decompress());
     }
 }
 
@@ -261,7 +241,7 @@ impl BinaryReader {
 
         let exe_path = prefix.join(&self.exe);
         if exe_path.exists() {
-            if let Ok(f) = fs::File::open(exe_path) {
+            if let Ok(f) = File::open(exe_path) {
                 if let Ok(meta) = f.metadata() {
                     let mut permissions = meta.permissions();
                     permissions.set_mode(0o755);
