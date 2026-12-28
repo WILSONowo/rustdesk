@@ -18,6 +18,13 @@ import (
 const operation = "migration"
 const heading = "从 RustDesk 迁移到 RustDeskRev"
 
+func migrationTargetAllowed(existing bool) error {
+	if existing {
+		return errors.New("已安装 RustDeskRev，请使用原安装渠道更新，不要重新迁移")
+	}
+	return nil
+}
+
 func selectTarget(request string) (string, string, bool, error) {
 	if request != "" {
 		return "", "", false, errors.New("迁移自动保留原安装盘和父目录")
@@ -49,6 +56,9 @@ func selectTarget(request string) (string, string, bool, error) {
 	}
 	target, existing, err := resolveTarget(filepath.Join(filepath.Dir(source), product))
 	if err != nil {
+		return "", "", false, err
+	}
+	if err = migrationTargetAllowed(existing); err != nil {
 		return "", "", false, err
 	}
 	if inside(target, source) || inside(source, target) {

@@ -6,7 +6,9 @@ use std::{
 };
 
 // The generic payload, shared by every customer and compiled in once per release.
-#[cfg(windows)]
+#[cfg(all(windows,feature="rev-installer"))]
+const BIN_DATA: &[u8] = include_bytes!(concat!(env!("REV_NATIVE_DIR"),"/data.bin"));
+#[cfg(all(windows,not(feature="rev-installer")))]
 const BIN_DATA: &[u8] = include_bytes!("../data.bin");
 
 // The per-customer payload, injected into the RCDATA resource after the template
@@ -35,6 +37,9 @@ pub(crate) struct BinaryReader {
 
 impl BinaryReader {
     pub fn new() -> Result<Self, String> {
+        #[cfg(all(windows, feature="rev-installer"))]
+        let package = Default::default(); // A release never accepts injected customer resources.
+        #[cfg(not(all(windows, feature="rev-installer")))]
         let package = read_package()?;
         let (files, exe) = merge(read_embedded()?, package);
         Ok(Self {

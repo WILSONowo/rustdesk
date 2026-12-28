@@ -118,6 +118,7 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
             {
                 crate::platform::windows::message_box(&format!("Installation failed:\n{err:#}!"));
             }
+            std::process::exit(1);
         }
         std::process::exit(0);
     });
@@ -125,10 +126,6 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
 
 #[inline]
 pub fn update_me(_path: String) {
-    #[cfg(windows)]
-    if crate::get_app_name() == "RustDeskRev" {
-        return;
-    }
     goto_install();
 }
 
@@ -657,11 +654,18 @@ pub fn is_installed_lower_version() -> bool {
     #[cfg(windows)]
     {
         use crate::platform::windows::get_reg;
-        let mut installed = get_reg("RevProductVersion");
-        if installed.is_empty() {
-            installed = get_reg("DisplayVersion");
+        // Never let a stale marker advertise an upgrade over a newer installation.
+        let mut found = false;
+        for field in ["RevProductVersion", "DisplayVersion", "Version"] {
+            let value = get_reg(field);
+            if !value.is_empty() {
+                found = true;
+                if !newer_product_version(crate::PRODUCT_VERSION, &value) {
+                    return false;
+                }
+            }
         }
-        newer_product_version(crate::PRODUCT_VERSION, &installed)
+        found
     }
 }
 
@@ -1846,6 +1850,12 @@ mod tests {
     fn only_newer_product_releases_need_an_update() {
         for installed in ["1.0.0", "1.5.5", "", "1", "0.1.0-preview", "+0.1.2"] {
             assert!(!newer_product_version("1.0.0", installed));
+        }
+        for prior in ["1.0.3", "1.0.4"] {
+            assert!(newer_product_version("1.0.5", prior));
+        }
+        for prior in ["1.0.5", "1.0.6", "1.0.05"] {
+            assert!(!newer_product_version("1.0.5", prior));
         }
         assert!(newer_product_version("1.10.0", "1.9.9"));
         assert!(!newer_product_version("1.9.9", "1.10.0"));

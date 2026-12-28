@@ -481,10 +481,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           bind.mainGotoInstall();
         });
       } else if (bind.mainIsInstalledLowerVersion()) {
-        if (appName == 'RustDeskRev') {
-          return buildInstallCard('Status',
-              "${translate('Update')} · RustDeskRev-Setup.exe / MSI", '', () {});
-        }
         return buildInstallCard(
             "Status", "Your installation is lower version.", "Click to upgrade",
             () async {

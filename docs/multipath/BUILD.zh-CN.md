@@ -152,13 +152,15 @@ Windows x64 的虚拟显示驱动 USB Mobile Monitor IDD 由 Amyuni Technologies
 python -B tools/multipath/stage_amyuni.py usbmmidd_v2.zip "$env:WIN_STAGE"
 ```
 
-Windows 两个离线 EXE 共享同一套经过校验的 ZIP 载荷。准备 Go 1.26.12、Python 3、Windows SDK 的 rc.exe、MSVC cvtres.exe 和 objcopy。工具在系统临时目录构建。WIN_STAGE 指向完整的 Windows 发行目录，包含 DLL、Flutter data、虚拟显示组件和 LICENCE。ZIP 将同一目录以 rustdeskrev-1.0.5-x86_64 为顶层目录打包。不要把配置、恢复点或安装程序放入 WIN_STAGE。
+Windows 两个离线 EXE 使用同一份校验后的程序文件。原生安装器由 libs/portable 的 rev-installer 模式打包，使用 Python Brotli 和锁定的离线 Cargo 依赖。迁移工具仍使用 ZIP。准备 Go 1.26.12、Python 3、Windows SDK 的 rc.exe、MSVC cvtres.exe 和 objcopy。工具在系统临时目录构建。WIN_STAGE 指向完整的 Windows 发行目录，包含 DLL、Flutter data、虚拟显示组件和 LICENCE。ZIP 将同一目录以 rustdeskrev-1.0.5-x86_64 为顶层目录打包。不要把配置、恢复点或安装程序放入 WIN_STAGE。
 
 ~~~powershell
 $env:SOURCE_DATE_EPOCH = '1798444800'
 Push-Location tools/release
 go test -mod=readonly -count=1 ./...
 go test -mod=readonly -count=1 -tags migration ./...
+go test -mod=readonly -count=1 -tags nativeguard ./...
+go test -mod=readonly -count=1 -tags msirecovery ./...
 go vet -mod=readonly ./...
 go vet -mod=readonly -tags migration ./...
 Pop-Location
@@ -166,7 +168,7 @@ python -B tools/release/package.py "$env:WIN_STAGE" dist
 python -B tools/release/package.py "$env:WIN_STAGE" dist --migration
 ~~~
 
-最后一条只用于首发工具。Setup 无原版资料读取路径。对两个 EXE 用 `--verify` 检查内嵌载荷，再逐文件比对 ZIP、MSI 提取结果。Windows 未签名。首次从 1.0.0 手动升级。后续版本按[更新说明](../../tools/release/UPDATES.zh-CN.md)验证和分发。使用相同通道覆盖，保留服务状态和路径。
+最后一条只用于一次性迁移。普通安装器在临时工作区生成 Brotli 数据、SHA256 文件清单和仅负责备份恢复与就绪检查的 nativeguard。使用原生 Flutter 安装页与 Rust 文件安装命令。发布名与旧版查新接口一致。对两个 EXE 用 `--verify` 检查内嵌载荷，再逐文件比对 ZIP、MSI 提取结果。Windows 未签名。首次从 1.0.0 手动升级。后续版本按[更新说明](../../tools/release/UPDATES.zh-CN.md)验证和分发。使用相同通道覆盖，保留服务状态和路径。
 
 在 Linux x64 构建首发迁移程序。Go 测试使用一次性目录，CLI 回归在普通用户的隔离容器内进行。此工具仅用于从原版迁移。后续在原 Linux 包管理器更新。
 

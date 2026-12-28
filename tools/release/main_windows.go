@@ -1,3 +1,5 @@
+//go:build !nativeguard
+
 package main
 
 import (

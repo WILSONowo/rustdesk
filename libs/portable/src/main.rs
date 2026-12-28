@@ -8,10 +8,14 @@ use std::{
 use bin_reader::BinaryReader;
 
 pub mod bin_reader;
+#[cfg(all(windows,feature="rev-installer"))]
+mod installer;
 #[cfg(windows)]
 mod ui;
 
-#[cfg(windows)]
+#[cfg(all(windows,feature="rev-installer"))]
+const APP_METADATA: &[u8] = include_bytes!("../../../PRODUCT_VERSION");
+#[cfg(all(windows,not(feature="rev-installer")))]
 const APP_METADATA: &[u8] = include_bytes!("../app_metadata.toml");
 #[cfg(not(windows))]
 const APP_METADATA: &[u8] = &[];
@@ -202,6 +206,15 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     }
 }
 
+#[cfg(all(windows,feature="rev-installer"))]
+fn main() {
+    if let Err(e)=installer::run() {
+        eprintln!("Installer: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(all(windows,feature="rev-installer")))]
 fn main() -> Result<(), String> {
     let mut args = Vec::new();
     let mut arg_exe = Default::default();

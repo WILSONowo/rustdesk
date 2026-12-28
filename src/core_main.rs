@@ -61,6 +61,11 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn core_main() -> Option<CoreMainAction> {
+    // Installer self-test. Do not initialize config, IPC, network, or a desktop.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rev-native-probe")) {
+        std::process::exit(73);
+    }
     // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config
     // loads from a path named after the custom client's app name. global_init's first two steps
     // run first, for the custom client: its signature check uses libsodium, and the probe child
@@ -276,8 +281,18 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             } else if args[0] == "--update" {
                 if crate::get_app_name() == "RustDeskRev" {
-                    log::warn!("Use RustDeskRev-Setup.exe or the installed MSI channel to update");
-                    return None;
+                    // A verified download is routinely renamed to update.exe. Do not infer
+                    // its role from the filename, or import custom.txt from a legacy install.
+                    if config::is_disable_installation() || args.len() != 1 {
+                        std::process::exit(2);
+                    }
+                    match platform::update_me(false) {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => {
+                            log::error!("Rev update failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
                 }
                 // The elevated updater cannot delete its running verified copy.
                 if let Err(err) = platform::schedule_current_verified_update_file_cleanup() {
@@ -326,6 +341,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                 let (printer_override, debug) = parse_silent_install_args(&args);
                 let options = platform::get_silent_install_options(printer_override);
                 let res = platform::install_me(options, "".to_owned(), true, debug);
+                if crate::get_app_name() == "RustDeskRev" {
+                    std::process::exit(if res.is_ok() { 0 } else { 1 });
+                }
                 let text = match res {
                     Ok(_) => translate("Installation Successful!".to_string()),
                     Err(err) => {

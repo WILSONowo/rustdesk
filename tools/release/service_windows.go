@@ -108,6 +108,9 @@ func stopChildren(exe string) error {
 	return err
 }
 
+// Set only by the native recovery tool to exclude the running install source.
+var nativeSource string
+
 func stopOne(pid uint32, target string) error {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
@@ -123,6 +126,9 @@ func stopOne(pid uint32, target string) error {
 		return err
 	}
 	if !strings.EqualFold(windows.UTF16ToString(buf[:n]), target) {
+		if nativeSource != "" && strings.EqualFold(windows.UTF16ToString(buf[:n]), nativeSource) {
+			return nil
+		}
 		return errors.New("请先退出其他目录运行的同名客户端")
 	}
 	if err := windows.TerminateProcess(handle, 0); err != nil {

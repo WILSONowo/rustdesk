@@ -1,4 +1,4 @@
-"""Build a local Setup or a one-time migration EXE using the Go toolchain and MSVC SDK.
+"""Build the native Windows installer or the one-time Go migration tool with the MSVC SDK.
 Example: python -B tools/release/package.py build/payload dist --migration
 """
 import argparse
@@ -23,6 +23,35 @@ if not re.fullmatch(r"\d+\.\d+\.\d+", VERSION):
 if f"version: {VERSION}+" not in (ROOT / "flutter/pubspec.yaml").read_text(encoding="utf-8"):
     raise ValueError("Flutter and native product versions differ")
 
+def build_native(release, exe):
+    """Use the upstream portable blob and runner. No external RDPKG is consumed."""
+    import importlib.util
+    portable = ROOT / "libs" / "portable"
+    spec = importlib.util.spec_from_file_location("rev_portable", portable / "generate.py")
+    packer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packer)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        env = dict(os.environ, REV_NATIVE_DIR=str(work), CGO_ENABLED="0", GOARCH="amd64", GOOS="windows", GOWORK="off")
+        subprocess.run(["go","build","-tags","nativeguard","-mod=readonly","-trimpath","-buildvcs=false",
+                        "-ldflags", f"-s -w -H=windowsgui -X main.version={VERSION}",
+                        "-o",str(work/"recovery.exe"),"."],env=env,cwd=HERE,check=True)
+        entries = sorted(f for f in release.rglob("*") if f.is_file())
+        (work/"inventory").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+
+            p.relative_to(release).as_posix()+"\n" for p in entries), encoding="utf-8", newline="\n")
+        packer.write_package_metadata(packer.generate_md5_table(str(release), 6), str(work), "RustDeskRev.exe")
+        cargo = ["cargo","--offline"]
+        flags = ["--release","--locked","-p","rustdesk-portable-packer","--features","rev-installer"]
+        for verb in ("test","build"):
+            subprocess.run([*cargo,verb,*flags],env=env,cwd=portable,check=True)
+        binary = Path(env.get("CARGO_TARGET_DIR", ROOT/"target"))/"release/rustdesk-portable-packer.exe"
+        for name, args in [(exe.name, []), ("update.exe", ["--update"]), ("rustdesk-verified-sample.exe",["--update"])]:
+            out=work/name
+            shutil.copyfile(binary, out)
+            subprocess.run([str(out),"--verify",*args],env=env,cwd=work,timeout=120,check=True)
+        shutil.copyfile(binary,exe)
+        print("Verified native installer and renamed entry points",flush=True)
+
 def build(release, dest, migration):
     validate(release, "windows")
     build_date = windows_build_date(release)
@@ -31,6 +60,8 @@ def build(release, dest, migration):
     exe = dest / f"RustDeskRev-{label}.exe"
     if exe.exists():
         raise FileExistsError(exe)
+    if not migration:
+        return build_native(release, exe)
     env = {**os.environ, "GOARCH": "amd64", "GOOS": "windows", "CGO_ENABLED": "0", "GOWORK": "off"}
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -80,7 +111,7 @@ END
         # CVTRES emits absolute compiler symbols which the Go internal linker rejects.
         objcopy = ["objcopy"] if shutil.which("objcopy") else ["wsl.exe", "-d", "Ubuntu", "--exec", "objcopy"]
         run(*objcopy, "--strip-symbol=@comp.id", "--strip-symbol=@feat.00", "-R", ".debug$S", "app.obj", "app.syso")
-        tags = ["-tags", "migration"] if migration else []
+        tags = ["-tags", "migration"]
         run("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", *tags,
             "-ldflags", f"-s -w -H=windowsgui -X main.version={VERSION} -X main.buildDate={build_date} -X main.expectedSHA={sha}",
             "-o", "app.exe", ".")

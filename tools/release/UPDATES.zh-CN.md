@@ -30,14 +30,24 @@ cargo test --locked --release --lib --features flutter,hwcodec,vram verify_relea
 
 ## Windows EXE 快捷方式与回滚目录（1.0.3）
 
-本节适用于采用新恢复目录的 Setup 和 Migration。已分发的 1.0.2 安装包仍按原路径查找备份。
+本节只适用于历史 Go Setup 与一次性 Migration。已分发的 1.0.2 安装包仍按原路径查找备份。
 
 - 已有快捷方式沿用原文件。安装器将新建、停用和回滚时移出的链接存放在系统 Program Files 下的 RustDeskRev Recovery 目录中，按 links-安装事务编号分组。公共快捷方式需要与恢复目录在同一卷，无法安全移动时停止操作。安装目录可在另一块盘上，程序临时目录和回滚目录位于安装目录父级下的 .RustDeskRev-Recovery。
 - 升级成功后，只归档已完成记录中可验证的旧链接。安装账户、安装目录、正式链接位置、24 位小写十六进制编号、目标、参数和原摘要均需吻合。已手工移走的残留跳过。安装器保留自定义文件和无凭据的历史项，旧程序目录由管理员单独管理。
 - 历史链接归入 RustDeskRev Recovery 下的 history-安装事务编号，文件名为安装记录 Changes 数组的从零开始的索引，补齐至少三位数字并加 .saved。保留对应的 .complete 记录，其中 Saved 和 Prior 是原路径和目录校验值。普通回滚使用对应安装包的 --rollback。若要恢复手工归档前的旧安装器状态，先核验原记录和归档清单，恢复记录引用的文件和目录到原路径，遇到冲突停止。保持独立访问方式，避免依赖待恢复的远控会话。
 
-## 1.0.5 本地候选版
+## 1.0.5 原生安装修订版
 
-升级前保留独立管理员通道，备份安装程序、配置和恢复记录。Setup 与 MSI 分开测试。不要跨安装方式覆盖。Setup 支持管理员运行同版安装器 --rollback --apply。MSI 安装失败依赖 Windows Installer 事务回滚。主动退版需使用事先验证的虚拟机快照或系统备份，禁止直接降级覆盖。
+升级前保留独立管理员通道，备份安装程序、配置和恢复记录。Setup 与 MSI 分开测试。不要跨安装方式覆盖。使用执行本次更新的原生安装器，在管理员终端运行 RustDeskRev-Setup.exe --rollback。操作会关闭客户端，恢复最近一次原生更新前的程序和登记信息。MSI 安装失败依赖 Windows Installer 事务回滚。主动退版需使用事先验证的虚拟机快照或系统备份，禁止直接降级覆盖。
 
 查看受限恢复目录下的 .health 记录。registered 表示本机探针连续确认注册，waiting-registration 表示本地被控已启动、等待网络注册，ipc-unavailable 表示未确认本机被控服务。desktop-incomplete 提示原桌面未完全恢复。需独立验证远端连接、显示与输入，确认后才可用于无人值守批量更新。
+
+
+### 如何选择安装包
+
+- 从原版 1.4.x 或 1.5.x 的 Windows x64 EXE 首次切换，使用 RustDeskRev-Migration.exe。已登记 Rev 时迁移工具拒绝覆盖。
+- 首次安装或更新已有 Rev EXE 时，双击 RustDeskRev-Setup.exe，确认 UAC 后使用原生安装页。首次安装选择受保护的父目录，使用单独的 RustDeskRev 子目录。已有安装沿用原路径和快捷方式。输入 --silent-install 走原生静默安装。便携 ZIP 仅用于便携运行。
+- 查新服务保留原文件名。后台服务与已授权的更新进程使用 --update。不得绕过签名和下载摘要检查。--verify 只在临时目录解包并执行无配置、无网络的启动探针。--verify --update 可检查临时文件名和参数解析。
+- 同版本保持原状。先前的 Go Setup 仅用于匹配历史记录的恢复。保留相应原包。新包使用 RustDeskRev Recovery 下独立的 native-pending.json、native-latest.json 和按事务编号保存的记录。旧程序留在安装目录同卷的 .RustDeskRev-Recovery。保留整个目录与状态记录，勿上传。
+- 复制失败、校验失败或持续失联时，安装器尝试恢复。意外关闭或断电后若仍有待恢复事务，先用该版本原生包执行 --rollback，检查 .health，再决定是否继续。恢复前若程序或备份发生变化，先核对保留的各份副本。首装没有旧版本可回滚。
+- 已有设备采用非标准路径、服务参数、权限或登记信息时可能需要人工核对。不要用迁移程序修复已安装的 Rev。无人值守设备等待专用环境验收完成后再推广。
