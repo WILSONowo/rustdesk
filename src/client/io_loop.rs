@@ -1749,7 +1749,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 ctl.pressure = 0;
                 return None;
             }
-            // Two consecutive samples with >100ms of queued work. A brief
+            // Confirm queue pressure twice against the current frame budget. A brief
             // burst must not permanently depress the normal desktop target.
             if let Some(cap) = ctl.queue_cap(
                 pressure_depth(thread.recent_wait, len, last_auto_fps), last_auto_fps,
