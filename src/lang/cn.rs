@@ -837,6 +837,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Allow adaptive routing", "允许自适应线路"),
         ("Allow QUIC relay", "允许 QUIC 中继"),
         ("Allow backup connection", "允许备用连接"),
+        ("Allow direct connections on physical adapters", "允许通过物理网卡尝试直连"),
+        ("physical-direct-tip", "同时尝试 Wi-Fi 或有线网络，减少代理干扰。直连时对端可能看到你的公网地址。"),
         ("adaptive-video-tip", "通过中继连接后，双方可交换已验证的公网地址，在允许的线路中重新尝试直连或切换线路。关闭后仍可在首次连接时打洞。"),
         ("quic-relay-tip", "双方和服务器都允许时，可通过 UDP 中继传输画面。不可用时继续使用原中继。禁用 UDP 或指定固定中继时不启用。"),
         ("backup-connection-tip", "已有第二条加密线路时，可备份控制通道，主线路中断时尝试接管。需双方和服务器允许，会增加少量流量。"),

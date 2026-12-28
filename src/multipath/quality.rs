@@ -26,6 +26,7 @@ struct Choice {
     better: u8,
     worse: u8,
     selected: bool,
+    previous_pair: Option<(Duration,Duration)>,
     alternate: bool,
     quic_relay: bool,
 }
@@ -52,6 +53,16 @@ impl Choice {
             self.better = 0;
             return Action::Wait;
         };
+        // An isolated jump on the control path or a delayed batch on
+        // the candidate should not win the third deciding probe.
+        let spike = self.previous_pair.replace((direct,relay)).is_some_and(|(d,r)| {
+            direct > d.saturating_mul(2) + Duration::from_millis(12)
+            || relay > r.saturating_mul(2) + Duration::from_millis(12)
+        });
+        if !self.selected && spike {
+            self.better=0;
+            return Action::Wait;
+        }
         if self.selected {
             if direct > relay + (relay / 6).max(Duration::from_millis(6)) {
                 self.worse = self.worse.saturating_add(1);
@@ -256,6 +267,16 @@ mod tests {
             assert_eq!(choice.sample(ms(direct), ms(20)), Action::Wait);
         }
         assert_eq!(choice.sample(ms(40), ms(20)), Action::Retire);
+    }
+
+    #[test]
+    fn mp6_spike_cannot_decide_a_switch() {
+        let mut choice=Choice::default();
+        let ms=|v| Some(Duration::from_millis(v));
+        for reference in [30,30,250,30,30] {
+            assert_eq!(choice.sample(ms(20),ms(reference)),Action::Wait);
+        }
+        assert_eq!(choice.sample(ms(20),ms(30)),Action::Promote);
     }
 
     #[test]

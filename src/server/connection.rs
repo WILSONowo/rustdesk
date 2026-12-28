@@ -598,11 +598,13 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
-            initial_quic: _,
+            initial_quic,
             allow_media_route,
             media_relay,
         } = meta;
-        let media = crate::multipath::Route::host(allow_media_route && stream.is_secured(), media_relay);
+        let tcp_primary = allow_media_route && media_relay.is_none() && !initial_quic && !is_kcp && !stream.is_webrtc();
+        let mut media = crate::multipath::Route::host(allow_media_route && stream.is_secured(), media_relay);
+        if tcp_primary { media.on_tcp(); }
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
@@ -1331,6 +1333,9 @@ impl Connection<'_> {
                     conn.update_supported_encoding();
                 }
                 _ = test_delay_timer.tick() => {
+                    if let Ok(q) = video_service::VIDEO_QOS.try_lock() {
+                        crate::diagnostics::host_rate(q.fps(), q.viewer_count());
+                    }
                     crate::diagnostics::host_tick();
                     if last_recv_time.elapsed() >= SEC30 {
                         crate::diagnostics::issue("timeout");

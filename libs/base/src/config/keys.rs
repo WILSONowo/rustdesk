@@ -155,6 +155,7 @@ pub const OPTION_ENABLE_QUIC_RELAY: &str = "enable-quic-relay";
 pub const OPTION_ENABLE_BACKUP_CONNECTION: &str = "enable-backup-connection";
 pub const OPTION_REV_DIAGNOSTICS: &str = "enable-rev-diagnostics";
 pub const OPTION_REV_NOTICE: &str = "rev-diagnostics-notice";
+pub const OPTION_ENABLE_PHYSICAL_DIRECT: &str = "enable-physical-direct";
 pub const OPTION_ALLOW_ADAPTIVE_VIDEO: &str = "allow-adaptive-video";
 pub const OPTION_ENABLE_IPV6_PUNCH: &str = "enable-ipv6-punch";
 pub const OPTION_ENABLE_PORT_FORWARD_MUX: &str = "enable-port-forward-mux";
@@ -345,6 +346,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS,
     OPTION_KEY,
     OPTION_REV_DIAGNOSTICS,
+    OPTION_ENABLE_PHYSICAL_DIRECT,
     OPTION_ALLOW_ADAPTIVE_VIDEO,
     OPTION_ENABLE_QUIC_RELAY,
     OPTION_ENABLE_BACKUP_CONNECTION,

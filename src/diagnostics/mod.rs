@@ -1,6 +1,8 @@
 //! A fixed-schema, per-attempt desktop trace. No raw strings from a peer,
 //! address, login ID, payload, keyboard input or log line enters a report.
 #[cfg(test)]
+static CONSENT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
 mod tests;
 mod upload;
 pub(crate) use upload::revoke;
@@ -87,6 +89,7 @@ struct Change {
 
 #[derive(Default, Serialize)]
 struct Report {
+    detail: Detail,
     schema: u8,
     trace: String,
     role: &'static str,
@@ -124,7 +127,78 @@ struct Report {
     queue_peak: Option<u32>,
 }
 
+#[derive(Default, Serialize)]
+struct Detail {
+    manual: bool,
+    requests: u16,
+    prompt: Option<u32>,
+    last_request: Option<u32>,
+    split_end: Option<u32>,
+    ready: Option<u32>,
+    selected: Option<u32>,
+    physical: bool,
+    windows: Vec<Window>,
+}
+
+#[derive(Default, Serialize)]
+struct Window {
+    ms: u32,
+    path: &'static str,
+    target: Option<u32>,
+    ceiling: Option<u32>,
+    capacity: Option<u32>,
+    viewers: Option<u32>,
+    fps: Option<u32>,
+    queue: Option<u32>,
+    rtt: Option<u32>,
+    kbps: Option<u32>,
+    max_gap: Option<u32>,
+    stalls: u32,
+    split: bool,
+}
+
+pub(crate) fn manual() { with(|t| t.report.detail.manual = true); }
+pub(crate) fn physical() { with(|t| t.report.detail.physical = true); }
+pub(crate) fn prompt() { with(|t| { t.report.detail.prompt.get_or_insert(elapsed(t.start)); }); }
+pub(crate) fn ready() { with(|t| { t.report.detail.ready.get_or_insert(elapsed(t.start)); }); }
+pub(crate) fn feedback(target: usize, ceiling: Option<usize>, capacity: Option<usize>) {
+    with(|t| {
+        t.pending.target = Some(target.min(120) as u32);
+        t.pending.ceiling = ceiling.map(|n| n.min(120) as u32);
+        t.pending.capacity = capacity.map(|n| n.min(10000) as u32);
+    });
+}
+
+impl Trace {
+    fn window(&mut self, force: bool) {
+        if self.report.stages.login.is_none() { return; }
+        let now = elapsed(self.start);
+        if now <= self.window_ms || (!force && now - self.window_ms < 10000) { return; }
+        if force && self.pending.fps.is_none() && self.pending.ceiling.is_none() { return; }
+        let mut w = std::mem::take(&mut self.pending);
+        w.ms = now;
+        self.window_ms = now;
+        w.path = self.report.route;
+        w.rtt = self.report.rtt_ms;
+        w.split = self.report.split_active;
+        let windows = &mut self.report.detail.windows;
+        if windows.len() >= 8 { windows.remove(0); }
+        windows.push(w);
+    }
+}
+
+pub(crate) fn host_rate(fps: u32, viewers: usize) {
+    with(|t| {
+        t.pending.ceiling = Some(fps.min(120));
+        t.pending.viewers = Some(viewers.min(65535) as u32);
+        t.window(false);
+    });
+}
+
 struct Trace {
+    pending: Window,
+    window_ms: u32,
+    last_frame: Option<u32>,
     start: Instant,
     generation: upload::Generation,
     last_upload: Instant,
@@ -317,6 +391,9 @@ impl Trace {
         Self {
             start,
             generation,
+            pending: Window::default(),
+            window_ms: 0,
+            last_frame: None,
             last_sample: None,
             last_upload: start,
             previous_rtt: None,
@@ -331,7 +408,7 @@ impl Trace {
                 encoded: OnceLock::new(),
             }),
             report: Report {
-                schema: 1,
+                schema: 2,
                 trace: format!("{:032x}", rand::random::<u128>()),
                 role: if viewer { "viewer" } else { "host" },
                 version: crate::PRODUCT_VERSION,
@@ -381,6 +458,7 @@ impl Trace {
     }
 
     fn finish(&mut self) {
+        self.window(true);
         let failed = self.report.stages.login.is_none();
         if failed && self.report.issue.is_empty() {
             self.report.issue = if self.report.stages.challenge.is_some() {
@@ -454,6 +532,8 @@ pub(crate) fn probe(reply: bool) {
 }
 pub(crate) fn credentials() {
     with(|t| {
+        t.report.detail.requests = t.report.detail.requests.saturating_add(1);
+        t.report.detail.last_request = Some(elapsed(t.start));
         t.report.stages.credentials.get_or_insert(elapsed(t.start));
     });
 }
@@ -466,7 +546,9 @@ fn route_label(label: &str) -> &'static str {
     match label {
         "QUIC/IPv4" | "Relay + QUIC/IPv4" => "quic4",
         "QUIC/IPv6" | "Relay + QUIC/IPv6" => "quic6",
-        "TCP" => "tcp4",
+        "TCP" => "tcp",
+        "TCP/IPv4" => "tcp4",
+        "TCP/IPv6" => "tcp6",
         "UDP" => "udp4",
         "IPv6" => "udp6",
         "WebRTC" => "webrtc4",
@@ -537,7 +619,10 @@ pub(crate) fn transport() {
     });
 }
 pub(crate) fn connected(label: &str) {
-    with(|t| t.path(route_label(label), "initial"));
+    with(|t| {
+        t.report.detail.selected = Some(elapsed(t.start));
+        t.path(route_label(label), "initial");
+    });
 }
 pub(crate) fn challenge() {
     with(|t| {
@@ -555,7 +640,13 @@ pub(crate) fn login() {
 }
 pub(crate) fn received() {
     with(|t| {
-        t.report.stages.received.get_or_insert(elapsed(t.start));
+        let now = elapsed(t.start);
+        if let Some(last) = t.last_frame.replace(now) {
+            let gap = now.saturating_sub(last);
+            t.pending.max_gap = Some(t.pending.max_gap.unwrap_or(0).max(gap));
+            if gap >= 250 { t.pending.stalls = t.pending.stalls.saturating_add(1); }
+        }
+        t.report.stages.received.get_or_insert(now);
     });
 }
 pub(crate) fn split() {
@@ -573,6 +664,7 @@ pub(crate) fn switched(label: &str) {
 }
 pub(crate) fn fallback() {
     with(|t| {
+        t.report.detail.split_end = Some(elapsed(t.start));
         t.report.split_active = false;
         t.path(t.report.initial, "fallback");
     });
@@ -665,6 +757,11 @@ pub(crate) fn video(
             t.first_reported = true;
             t.emit("frame");
         }
+        let depth = queue().min(65535) as u32;
+        t.pending.queue = Some(t.pending.queue.unwrap_or(0).max(depth));
+        t.pending.fps = Some(fps.min(1000));
+        t.pending.kbps = Some((bytes_per_second as u64 / 125).min(10_000_000) as u32);
+        t.window(false);
         if t.last_sample
             .is_some_and(|last| last.elapsed() < Duration::from_secs(5))
         {
@@ -680,7 +777,7 @@ pub(crate) fn video(
         r.queue_peak = Some(
             r.queue_peak
                 .unwrap_or_default()
-                .max(queue().min(65535) as u32),
+                .max(depth),
         );
         r.codec = codec_name(codec);
         if let Some(conn) = crate::multipath::first_quic::connection(stream) {

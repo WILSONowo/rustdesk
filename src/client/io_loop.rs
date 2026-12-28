@@ -242,7 +242,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     stream_type
                 };
-                crate::diagnostics::connected(stream_type);
+                crate::diagnostics::connected(if stream_type == "TCP" && !peer.local_addr().ip().is_unspecified() {
+                    if hbb_common::try_into_v4(peer.local_addr()).is_ipv6() { "TCP/IPv6" } else { "TCP/IPv4" }
+                } else { stream_type });
                 if let Some(frame) = crate::diagnostics::frame() {
                     *self.handler.first_paint.lock().unwrap() = Arc::downgrade(&frame);
                 }
@@ -259,11 +261,14 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_disconnected(round);
                     return;
                 }
+                let tcp_primary = direct && stream_type == "TCP"
+                    && !crate::common::is_direct_ip_access(&self.handler.get_id());
                 let mut media = crate::multipath::Route::viewer(
                     conn_type == ConnType::DEFAULT_CONN && is_secured && pk.is_some()
-                        && !direct && stream_type == "Relay" && !self.handler.is_force_relay(),
+                        && ((!direct && stream_type == "Relay") || tcp_primary) && !self.handler.is_force_relay(),
                     key,
                 );
+                if tcp_primary { media.on_tcp(); }
                 let mut media_label = media.label();
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
@@ -1651,14 +1656,23 @@ impl<T: InvokeUiSession> Remote<T> {
             .map(|v| *v.1.decode_fps.read().unwrap())
             .min()
             .flatten();
+        crate::diagnostics::feedback(custom_fps, self.last_auto_fps, min_decode_fps);
         let Some(min_decode_fps) = min_decode_fps else {
             return;
         };
+        // Only ease decoder headroom after a sustained, empty queue on
+        // every active display. A slow secondary display still constrains us.
+        let stable = max_queue_len == 0 && self.video_threads.values()
+            .filter(|v| v.fps_control.inactive_counter < inactive_threshold)
+            .all(|v| v.fps_control.idle_counter >= 5);
         let mut limited_fps = if direct {
             min_decode_fps * 9 / 10 // 30 got 27
         } else {
             min_decode_fps * 4 / 5 // 30 got 24
         };
+        if stable && min_decode_fps >= custom_fps && custom_fps >= 30 {
+            limited_fps = custom_fps;
+        }
         if limited_fps > custom_fps {
             limited_fps = custom_fps;
         }
@@ -1678,8 +1692,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 return Some(false);
             }
             if len <= 1 {
-                ctl.idle_counter += 1;
-                if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
+                ctl.idle_counter = ctl.idle_counter.saturating_add(1);
+                if can_recover(ctl.idle_counter, last_auto_fps, limited_fps, custom_fps) {
                     return Some(true);
                 }
             }
@@ -1771,9 +1785,9 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn handle_video_frame(&mut self, vf: VideoFrame, peer: &mut Stream) {
+        crate::diagnostics::received();
         if !self.first_frame {
             self.first_frame = true;
-            crate::diagnostics::received();
             log::info!("Received first video frame after {} ms", self.connect_started.elapsed().as_millis());
             self.handler.close_success();
             self.handler.adapt_size();
@@ -3269,6 +3283,20 @@ impl RemoveJob {
             no_confirm: self.no_confirm,
         }
     }
+}
+
+fn can_recover(clear: usize, last: usize, limit: usize, target: usize) -> bool {
+    clear > 3 && limit > last && (limit - last >= 3 || (clear >= 6 && limit == target))
+}
+
+#[cfg(test)]
+#[test]
+fn mp6_recovers_small_fps_gap_only_after_stability() {
+    assert!(can_recover(6, 58, 60, 60));
+    assert!(!can_recover(4, 58, 60, 60));
+    assert!(!can_recover(20, 58, 59, 60));
+    assert!(!can_recover(20, 60, 60, 60));
+    assert!(can_recover(4, 30, 54, 60));
 }
 
 #[derive(Debug, Default)]

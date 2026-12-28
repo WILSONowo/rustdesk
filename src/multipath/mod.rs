@@ -14,6 +14,7 @@ mod pipe;
 mod predict;
 mod primary_frames;
 mod probe;
+mod physical;
 mod quality;
 mod quic_relay;
 mod relay;

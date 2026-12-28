@@ -44,6 +44,7 @@ fn bound_changes_and_reject_raw_labels() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn held_winning_relay_retains_its_own_handshake() {
+    let _guard = CONSENT_TEST.lock().unwrap();
     CURRENT
         .scope(RefCell::new(trace(true)), async {
             let held = contend(async {
@@ -84,6 +85,7 @@ fn clock_cannot_paint_before_decode() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn paired_scope_first_frame_and_no_raw_data() {
+    let _guard = CONSENT_TEST.lock().unwrap();
     let mut rows = vec![];
     for viewer in [true, false] {
         let r = CURRENT
@@ -111,6 +113,13 @@ async fn paired_scope_first_frame_and_no_raw_data() {
                 let f = frame().unwrap();
                 if viewer {
                     received();
+                    feedback(60, Some(58), Some(75));
+                    CURRENT.with(|cell| {
+                        let mut t=cell.borrow_mut();
+                        t.start -= Duration::from_secs(11);
+                        t.window(false);
+                        assert_eq!(t.report.detail.windows[0].ceiling,Some(58));
+                    });
                     f.decoded();
                     f.submitted();
                     f.painted();

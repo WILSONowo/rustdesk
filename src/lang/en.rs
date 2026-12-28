@@ -298,6 +298,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
         ("Allow QUIC relay", "Allow QUIC relay"),
         ("Allow backup connection", "Allow backup connection"),
+        ("Allow direct connections on physical adapters", "Allow direct connections on physical adapters"),
+        ("physical-direct-tip", "Also try Wi-Fi or Ethernet to reduce proxy interference. Your public IP may be visible to the peer."),
         ("adaptive-video-tip", "After a relayed connection, both devices can exchange verified public addresses to retry direct paths and switch routes. Initial hole punching works independently."),
         ("quic-relay-tip", "Use a UDP relay for video when both devices and the server allow it. Keep the original relay if unavailable. Disabled with a fixed relay or when UDP is disabled."),
         ("backup-connection-tip", "Use an available second encrypted path to keep control working if the primary fails. Requires both devices and the server. Uses additional bandwidth."),

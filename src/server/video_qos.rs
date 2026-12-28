@@ -346,6 +346,8 @@ impl VideoQoS {
     }
 
     // Get current FPS within valid range
+    pub fn viewer_count(&self) -> usize { self.users.len() }
+
     pub fn fps(&self) -> u32 {
         let fps = self.fps;
         if fps >= MIN_FPS && fps <= MAX_FPS {
