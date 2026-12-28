@@ -23,6 +23,7 @@ pub use self::rendezvous_mediator::*;
 pub mod common;
 mod multipath;
 mod diagnostics;
+mod gaming;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;
 #[cfg(not(any(

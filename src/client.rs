@@ -2954,6 +2954,8 @@ struct ConnToken {
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
+    pub game_status: String,
+    pub game_paused: bool,
     id: String,
     pub conn_type: ConnType,
     pub is_terminal_admin: bool,
@@ -3738,6 +3740,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_option(&self, k: &str) -> String {
+        if k=="game-status" {return self.game_status.clone();}
         if let Some(v) = self.config.options.get(k) {
             v.clone()
         } else {

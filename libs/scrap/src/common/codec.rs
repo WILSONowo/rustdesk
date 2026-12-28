@@ -71,6 +71,11 @@ pub trait EncoderApi {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
+    /// Verified low-delay CBR combinations only. Zero keeps the office path.
+    fn game_backend(&self) -> u32 { 0 }
+    fn set_game_rate(&mut self, _kbps: u32) -> ResultType<()> {
+        Err(hbb_common::anyhow::anyhow!("unsupported game rate control"))
+    }
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;

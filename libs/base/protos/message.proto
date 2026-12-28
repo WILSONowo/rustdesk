@@ -106,6 +106,7 @@ message Features {
   bool port_forward_mux = 3;
   bool media_route_v1 = 101;
   bool primary_frames_v1 = 102;
+  bool game_stream_v1 = 103;
 }
 
 message CodecAbility {
@@ -1049,6 +1050,42 @@ message MediaRoute {
   uint64 previous = 13;
 }
 
+// Opt-in only after authenticated remote desktop login, using relative durations.
+message GameRequest {
+  uint64 seq = 1;
+  bool enable = 2;
+  uint32 display = 3;
+  uint32 fps = 4;
+  uint32 cap = 5;
+}
+message GameStatus {
+  uint64 seq = 1;
+  uint64 generation = 2;
+  uint32 reason = 3;
+  uint32 fps = 4;
+  uint32 budget = 5;
+  uint32 applied = 6;
+  uint32 ttl_ms = 7;
+}
+message GameFeedback {
+  uint64 generation = 1;
+  uint64 seq = 2;
+  uint32 ms = 3;
+  uint32 received = 4;
+  uint32 decoded = 5;
+  uint32 submitted = 6;
+  uint32 peak = 7;
+  uint32 overflow = 8;
+  uint32 display = 9;
+  uint32 gap95 = 10;
+}
+message GameStream {
+  oneof union {
+    GameRequest request = 1;
+    GameStatus status = 2;
+    GameFeedback feedback = 3;
+  }
+}
 message Message {
   oneof union {
     SignedId signed_id = 3;
@@ -1085,5 +1122,6 @@ message Message {
     // Auto Login: the peer types the password only if it is at its logon or lock screen.
     OSLogin os_login = 34;
     MediaRoute media_route = 1001;
+    GameStream game_stream = 1002;
   }
 }

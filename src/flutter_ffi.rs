@@ -405,6 +405,10 @@ pub fn session_get_flutter_option(session_id: SessionID, k: String) -> Option<St
 
 pub fn session_set_flutter_option(session_id: SessionID, k: String, v: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        if k == "game-paused" {
+            session.lc.write().unwrap().game_paused = v=="Y";
+            return;
+        }
         if k == "rev-first-paint" {
             if let Some(frame) = session.first_paint.lock().unwrap().upgrade() {
                 frame.painted();

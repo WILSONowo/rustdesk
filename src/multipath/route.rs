@@ -69,7 +69,7 @@ struct Running {
     attach: Option<oneshot::Receiver<Port>>,
     incoming: mpsc::Sender<MediaRoute>,
     outgoing: mpsc::Receiver<MediaRoute>,
-    upload: mpsc::Sender<Arc<Message>>,
+    upload: mpsc::Sender<crate::gaming::Upload>,
     upload_deadline: Option<Instant>,
     refresh: super::frames::Refresh,
     download: mpsc::Receiver<pipe::Frame>,
@@ -726,11 +726,15 @@ impl Route {
         self.running.as_ref()?.refresh.take()
     }
 
-    pub fn enqueue(&mut self, msg: &Arc<Message>) -> bool {
+    #[cfg(test)]
+    pub fn enqueue(&mut self, msg: &Arc<Message>) -> bool {self.enqueue_timed(msg,None)}
+    pub fn enqueue_timed(&mut self, msg: &Arc<Message>, mut ticket:Option<crate::gaming::Ticket>) -> bool {
         let Some(job) = self.running.as_mut() else {
+            if let Some(t)=ticket.as_mut(){t.detach();}
             return false;
         };
-        if job.upload.try_send(Arc::clone(msg)).is_err() {
+        if let Err(err) = job.upload.try_send((Arc::clone(msg),ticket)) {
+            if let Some(mut t)=err.into_inner().1 {t.detach();}
             log::debug!("media: video queue unavailable");
             return false;
         }
@@ -1030,7 +1034,7 @@ mod tests {
         }
         assert_eq!(host.running.as_ref().unwrap().upload_deadline, Some(first));
         let slot = host.wait_for_upload();
-        assert!(Arc::ptr_eq(&frames.recv().await.unwrap(), &frame));
+        assert!(Arc::ptr_eq(&frames.recv().await.unwrap().0, &frame));
         timeout(Duration::from_millis(100), slot).await.unwrap();
         assert!(host.enqueue(&frame));
         // A persistent stall must return to the caller's existing fallback.

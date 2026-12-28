@@ -144,6 +144,8 @@ struct Detail {
 struct Window {
     #[serde(skip_serializing_if = "Option::is_none")]
     pipeline: Option<Pipeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game: Option<GameSummary>,
     ms: u32,
     path: &'static str,
     target: Option<u32>,
@@ -193,6 +195,26 @@ impl Trace {
     }
 }
 
+// Most recent valid feedback window. These rates are snapshots, never averages
+// of percentiles. Missing presentation timestamps stay absent.
+#[derive(Serialize)]
+struct GameSummary {
+    target: u32, budget: u32, applied: u32, output: u32, received: u32,
+    decoded: u32, submitted: u32, gap: u32, queue: u32, write: u32,
+    reason: u32, skipped: u32, peak_bytes: u32, key_bytes: u32,
+}
+
+pub(crate) fn host_game(sample: Option<&crate::gaming::protocol::Active>) {
+    with(|t| {
+        t.pending.game=sample.filter(|s|s.last_seq!=0 && s.last.elapsed().as_secs()<1)
+            .map(|s| GameSummary {
+                target:s.control.fps,budget:s.control.rate,applied:s.applied,
+                output:s.output,received:s.received,decoded:s.decoded,submitted:s.submitted,
+                gap:s.gap,queue:s.queue,write:s.write,reason:s.control.reason,
+                skipped:s.drops,peak_bytes:s.peak_bytes,key_bytes:s.key_bytes,
+            });
+    });
+}
 pub(crate) fn host_rate(fps: u32, viewers: usize) {
     with(|t| {
         t.pending.ceiling = Some(fps.min(120));
@@ -247,6 +269,7 @@ struct Pipeline {
     grab_us: u32,
     convert_us: u32,
     encode_us: u32,
+    tails_ms: [[u32;3];3],
 }
 
 #[cfg(any(windows, test))]
@@ -256,6 +279,7 @@ struct Samples {
     frames: u32,
     changes: u32,
     sums: [u64; 3],
+    hist: [crate::gaming::Histogram;3],
 }
 
 #[cfg(any(windows, test))]
@@ -267,6 +291,7 @@ impl Samples {
             self.changes += 1;
         }
         self.frames += 1;
+        for (h,us) in self.hist.iter_mut().zip(costs){h.add(us.div_ceil(1000));}
         for (sum, us) in self.sums.iter_mut().zip(costs) {
             *sum += us.min(10_000_000) as u64;
         }
@@ -276,7 +301,7 @@ impl Samples {
         let (method, accel) = self.last?;
         let [grab_us, convert_us, encode_us] = self.sums.map(|n| (n / self.frames as u64) as u32);
         Some(Pipeline { method, accel, frames: self.frames, changes: self.changes,
-            grab_us, convert_us, encode_us })
+            grab_us, convert_us, encode_us, tails_ms:self.hist.map(|h|[50,95,99].map(|p|h.percentile(p))) })
     }
 }
 

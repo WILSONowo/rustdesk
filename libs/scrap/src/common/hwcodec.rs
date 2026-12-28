@@ -173,6 +173,29 @@ impl EncoderApi for HwRamEncoder {
         false
     }
 
+    fn game_backend(&self) -> u32 {
+        if cfg!(windows) && self.config.name == "h264_qsv" { 1 } else { 0 }
+    }
+
+    fn set_game_rate(&mut self, kbps: u32) -> ResultType<()> {
+        if self.game_backend() == 0 || !(1000..=32000).contains(&kbps)
+            || kbps.checked_mul(1000).is_none() {
+            bail!("unsupported game bitrate");
+        }
+        if self.encoder.ctx.fps != 60 {
+            // Only entering the profile changes the nominal clock. Build before swapping.
+            let mut ctx = self.encoder.ctx.clone();
+            ctx.fps = 60;
+            ctx.kbs = kbps as _;
+            self.encoder = Encoder::new(ctx.clone()).map_err(|_| anyhow!("game encoder init"))?;
+
+        } else {
+            self.encoder.set_bitrate(kbps as _).map_err(|_| anyhow!("game rate rejected"))?;
+        }
+        self.bitrate = kbps;
+        Ok(())
+    }
+
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let mut bitrate = Self::bitrate(
             &self.config.name,
@@ -182,7 +205,14 @@ impl EncoderApi for HwRamEncoder {
         );
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
-            self.encoder.set_bitrate(bitrate as _).ok();
+            if self.encoder.ctx.fps == 60 {
+                let mut ctx = self.encoder.ctx.clone();
+                ctx.fps = 30;
+                ctx.kbs = bitrate as _;
+                self.encoder = Encoder::new(ctx).map_err(|_| anyhow!("office encoder init"))?;
+            } else {
+                self.encoder.set_bitrate(bitrate as _).map_err(|_| anyhow!("rate rejected"))?;
+            }
             self.bitrate = bitrate;
         }
         self.config.quality = ratio;

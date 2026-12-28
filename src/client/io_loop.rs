@@ -85,6 +85,7 @@ pub struct Remote<T: InvokeUiSession> {
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     // Set after PeerInfo for this round, not when the transport connects.
+    game: crate::gaming::protocol::Viewer,
     is_connected: bool,
     // Whether the scheduled initial snapshot may still be sent.
     // The connection loop clears this when handling its result or a live clipboard update.
@@ -140,6 +141,7 @@ impl<T: InvokeUiSession> Remote<T> {
             remove_jobs: Default::default(),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
+            game: Default::default(),
             is_connected: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
@@ -302,6 +304,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 let mut rx_clip_client = rx_clip_client_holder.0.lock().await;
 
+                let mut game_timer=time::interval(Duration::from_millis(250));
+                game_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
@@ -396,6 +400,22 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                             }
                         }
+                        _ = game_timer.tick(), if self.is_connected && self.first_frame && self.handler.is_default() => {
+                            let selected={
+                                let lc=self.handler.lc.read().unwrap();
+                                lc.get_ui_flutter("stream-profile")=="game" && !lc.game_paused && self.video_threads.len()==1
+                                    && hbb_common::config::Config::get_option("enable-game-stream")!="N"
+                            };
+                            let outgoing=if selected{
+                                let (&display,thread)=self.video_threads.iter().next().unwrap();
+                                let cap=self.handler.lc.read().unwrap().get_ui_flutter("game-cap").parse::<u32>().ok().filter(|v|(1000..=100000).contains(v)).unwrap_or(0);
+                                let mut stats=thread.stats.lock().unwrap();
+                                self.game.tick(Some((display,cap)),Some(&mut stats))
+                            }else{self.game.tick(None,None)};
+                            if let Some(m)=outgoing{allow_err!(peer.send(&m).await);}
+                            let mut lc=self.handler.lc.write().unwrap();
+                            if lc.game_status!=self.game.label {lc.game_status=self.game.label.clone();}
+                        }
                         _ = status_timer.tick() => {
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
@@ -457,7 +477,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 || self.video_threads.values().map(|v| v.video_queue.read().unwrap().len()).max().unwrap_or_default(),
                                 self.video_format, &peer,
                             );
-                            self.fps_control(direct, fps.clone(), &mut peer).await;
+                            if self.game.gen==0 {self.fps_control(direct, fps.clone(), &mut peer).await;}
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -1803,6 +1823,12 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(thread) = self.video_threads.get_mut(&display) else {
             return;
         };
+        {
+            let depth=thread.video_queue.read().unwrap().len() as u32;
+            let mut stats=thread.stats.lock().unwrap();
+            stats.bytes=stats.bytes.saturating_add(crate::gaming::payload(&vf).0);
+            stats.peak=stats.peak.max(depth);
+        }
         if Self::contains_key_frame(&vf) {
             thread
                 .video_sender
@@ -1812,6 +1838,7 @@ impl<T: InvokeUiSession> Remote<T> {
             let video_queue = thread.video_queue.read().unwrap();
             if video_queue.force_push(vf).is_some() {
                 drop(video_queue);
+                let mut s=thread.stats.lock().unwrap();s.overflow=s.overflow.saturating_add(1);drop(s);
                 self.handler.refresh_video(display as _);
             } else {
                 thread.video_sender.send(MediaData::VideoQueue).ok();
@@ -1826,6 +1853,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     if !media.enabled() || media.accepts(vf.display, false, Self::contains_key_frame(&vf)) {
                         self.handle_video_frame(vf, peer).await;
                     }
+                }
+                Some(message::Union::GameStream(m)) if self.is_connected && self.handler.is_default() && data.len()<=264 => {
+                    if let Some(reply)=self.game.status(m){allow_err!(peer.send(&reply).await);}
                 }
                 Some(message::Union::MediaRoute(control)) if self.is_connected => {
                     media.receive(control);
@@ -1872,6 +1902,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
+                        self.game.capable=self.handler.is_default() && pi.features.as_ref().is_some_and(|f|f.game_stream_v1);
                         media.peer_ready(pi.features.as_ref().is_some_and(|f| f.media_route_v1));
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
@@ -3035,7 +3066,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
+        let stats = Arc::new(std::sync::Mutex::new(crate::gaming::Receive::default()));
         let video_thread = VideoThread {
+            stats: stats.clone(),
             video_queue: video_queue.clone(),
             video_sender,
             decode_fps: decode_fps.clone(),
@@ -3067,6 +3100,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     #[cfg(all(feature = "vram", feature = "flutter"))]
                     handler.on_texture(display, _texture);
+                }
+                {
+                    let mut s=stats.lock().unwrap();
+                    s.decoded=s.decoded.saturating_add(1);
+                    if pixelbuffer || cfg!(all(feature="vram",feature="flutter")){s.submit();}
                 }
                 if let Some(frame) = first_image {
                     frame.submitted();
@@ -3308,6 +3346,7 @@ struct FpsControl {
 }
 
 struct VideoThread {
+    stats: Arc<std::sync::Mutex<crate::gaming::Receive>>,
     video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
@@ -3398,6 +3437,7 @@ mod tests {
         remote.video_threads.insert(
             0,
             VideoThread {
+                stats: Default::default(),
                 video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),

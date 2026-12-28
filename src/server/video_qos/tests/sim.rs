@@ -908,3 +908,70 @@ fn replay_recorded_trace() {
         trace.len()
     );
 }
+
+// Reuse the office controller, seeded link trace and probe timing. Both
+// arms start at 10 Mbps CBR. A missed deadline does not break a delivered
+// reference, but a lost frame invalidates the group until the next key.
+#[test]
+fn mp62_paired(){
+ use crate::gaming::controller::{Controller,Sample};
+ for case in 0..4{
+ let mut total=[[0u64;6];2];
+ for seed in SEEDS{
+ let mut link=clean_link(50000.);link.base_rtt_ms=5.;
+ if case==1{link.capacity_kbps=vec![(0,30000.),(10000,8000.),(20000,30000.)];}
+ if case==2{link=home_wifi_link();}
+ if case==3{link=mobile_link();}
+ let trace=link_trace(&link,4000,&mut Rng::new(seed));
+ for arm in 0..2{
+ let counts=&mut total[arm];
+ let mut office=super::smoke::session(60,Quality::Balanced);
+ office.abr_config=true;office.new_display("sim".into());office.set_support_changing_quality("sim",true);
+ let base=10000./office.ratio() as f64;
+ let mut game=Controller::new(0,false,false);
+ let mut queue=VecDeque::<(u32,f64,bool)>::new();
+ let(mut phase,mut serial,mut window,mut peak,mut valid,mut last,mut sent,mut delivered)=(0,0u64,0,0,true,0,0u64,0u32);
+ let mut motion=Rng::new(seed^33);
+ let mut second=0;
+ let mut started=None;
+ for i in 0..4000usize{
+ let now=i as u32*10;
+ let age=queue.front().map_or(0,|x|now-x.0);
+ let key=queue.front().is_some_and(|x|x.2);
+ let block=arm==1&&game.pressure(now as u64,age,key,serial);
+ // An in-progress write counts toward oldest age but not queue-to-write latency.
+ let(fps,rate)=if arm==1{(game.fps,game.rate)}else{(office.fps(),(base*office.ratio() as f64) as u32)};
+ let jitter=motion.range(0.9,1.1);
+ phase+=fps*10;
+ if phase>=1000{phase-=1000;if !block{
+ let key=now/2000>=second;
+ if key{second+=1;}
+ let bits=rate as f64*1000./fps as f64*jitter*if key{8.}else{1.};
+ queue.push_back((now,bits,key));window+=1;sent+=(bits/8.)as u64;
+ }}
+ let mut capacity=if trace.stalled[i]{0.}else{trace.capacity_kbps[i]*10.};
+ while let Some(first)=queue.front_mut(){
+ if started!=Some(serial){peak=peak.max(now-first.0);started=Some(serial);}
+ let drain=first.1.min(capacity);capacity-=drain;first.1-=drain;delivered+=(drain/8.)as u32;
+ if first.1>0.{break}
+ let (at,_,key)=queue.pop_front().unwrap();serial+=1;
+ if key{valid=true;}else if case==3 && serial%197==0{valid=false;}
+ let age=now-at+10+(link.base_rtt_ms/2.) as u32;
+ if valid{for(j,d)in[50,80,120].iter().enumerate(){counts[j]+=u64::from(age<=*d);}
+ counts[3]+=u64::from(now-last>100);last=now;}
+ counts[4]+=1;counts[5]=counts[5].max(age as u64);
+ }
+ office.advance_ms(10);
+ if i%25==24{
+ game.update(now as u64,Sample{ms:250,frames:window,queue:peak,blocked:0,sent,delivered,..Default::default()});
+ window=0;peak=0;sent=0;delivered=0;
+ }
+ if i%100==99{office.store_bitrate(rate);office.user_network_delay(1,age+link.base_rtt_ms as u32);office.update_display_data("sim",60);}
+ }
+ assert!(queue.len()<2400);
+ }}
+ println!("MP62 pair {case} office/game {total:?}");
+ if case==0{assert!(total[1][2]>20*40*54);}
+ if case==1{assert!(total[1][5]<total[0][5]);}
+ }
+}

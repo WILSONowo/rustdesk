@@ -28,7 +28,7 @@ pub(super) async fn serve(
     attempt: u64,
     incoming: &mut mpsc::Receiver<MediaRoute>,
     outgoing: &mpsc::Sender<MediaRoute>,
-    upload: mpsc::Receiver<Arc<Message>>,
+    upload: mpsc::Receiver<crate::gaming::Upload>,
     download: mpsc::Sender<Frame>,
     backup: Option<Port>,
     refresh: frames::Refresh,
@@ -77,12 +77,12 @@ const HEARTBEAT: u32 = 1 << 31;
 
 async fn send_frames(
     tx: &mut (impl AsyncWrite + Unpin),
-    mut upload: mpsc::Receiver<Arc<Message>>,
+    mut upload: mpsc::Receiver<crate::gaming::Upload>,
     mut heartbeat: Option<mpsc::Receiver<u32>>,
     mut control: Option<mpsc::Receiver<Record>>,
 ) -> ResultType<()> {
     loop {
-        let msg = tokio::select! {
+        let (msg,mut ticket) = tokio::select! {
             result = upload.recv() => match result { Some(msg) => msg, None => return Ok(()) },
             copy = async {
                 match &mut control {
@@ -115,12 +115,14 @@ async fn send_frames(
             "video frame too large"
         );
         let data = vf.write_to_bytes()?;
+        if let Some(t)=ticket.as_mut(){t.start(2,None);}
         timeout(STALL, async {
             tx.write_all(&(data.len() as u32).to_be_bytes()).await?;
             tx.write_all(&data).await?;
             tx.flush().await
         })
         .await??;
+        if let Some(t)=ticket.as_mut(){t.sent();}
     }
 }
 

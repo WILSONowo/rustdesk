@@ -1,6 +1,14 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Game streaming", "Game streaming"),
+        ("Video bitrate limit", "Video bitrate limit"),
+        ("Game streaming unavailable", "Game streaming unavailable"),
+        ("Game session requirements", "Game session requirements"),
+        ("Game encoder unavailable", "Game encoder unavailable"),
+        ("Game streaming timed out", "Game streaming timed out"),
+        ("Waiting for confirmation", "Waiting for confirmation"),
+        ("game-stream-tip", "Prioritize smooth motion up to 60 FPS on this device. Requires a single Windows display up to 1080p with Intel QSV H.264 and adaptive bitrate."),
         ("desk_tip", "Your desktop can be accessed with this ID and password."),
         ("connecting_status", "Connecting to the RustDesk network..."),
         ("not_ready_status", "Not ready. Please check your connection"),

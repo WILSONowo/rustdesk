@@ -822,6 +822,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
     }
 
     let mut frame_controller = VideoFrameController::new(display_idx);
+    let mut game = GameCapture::default();
+    let mut pacer = crate::gaming::controller::Pacer::default();
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
@@ -905,6 +907,10 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             &mut send_counter,
             &mut second_instant,
             &sp.name(),
+            &mut game,
+            display_idx,
+            vs.source.is_monitor() && !record_incoming && !use_i444
+                && capture_width.max(capture_height)<=1920 && capture_width.min(capture_height)<=1080,
         )?;
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
@@ -960,6 +966,11 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             try_broadcast_display_changed(&sp, display_idx, &c, false)?;
         }
 
+        // Preserve all display, privacy and refresh checks before skipping ordinary work.
+        if game.skip && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
+            std::thread::sleep(spf.min(Duration::from_millis(33)));
+            continue;
+        }
         frame_controller.reset();
 
         let time = now - start;
@@ -1077,6 +1088,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
 
                     #[cfg(windows)]
                     let convert_start = Instant::now();
+                    let convert_start_game=Instant::now();
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     #[cfg(windows)]
                     if vs.source.is_monitor() {
@@ -1096,6 +1108,10 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
+                    if game.fps!=0 && convert_start_game.elapsed()>spf {
+                        let mut q=VIDEO_QOS.lock().unwrap();
+                        if let Some(a)=q.game.active.as_mut().filter(|a|a.gen==game.gen){a.local=true;}
+                    }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
@@ -1268,7 +1284,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
             }
-            frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
+            frame_controller.try_wait_next(&mut fetched_conn_ids, if game.fps==0 {300} else {16});
+            if game.fps!=0 && wait_begin.elapsed()>=spf {break;}
             // break if all connections have received current frame
             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                 break;
@@ -1291,7 +1308,10 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         let interval = if encoder_warmed_up { spf } else { poll };
-        if elapsed < interval {
+        if game.fps!=0 && encoder_warmed_up {
+            let next=pacer.next(time.as_nanos() as u64,start.elapsed().as_nanos() as u64,game.fps);
+            std::thread::sleep(Duration::from_nanos(next).saturating_sub(start.elapsed()));
+        } else if elapsed < interval {
             std::thread::sleep(interval - elapsed);
         }
     }
@@ -1769,6 +1789,17 @@ pub fn make_display_changed_msg(
     Some(msg_out)
 }
 
+#[derive(Default)]
+struct GameCapture {
+    gen: u64,
+    fps: u32,
+    skip: bool,
+    changed: Option<Instant>,
+    failures: u8,
+    restore: bool,
+    disabled: bool,
+}
+
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
@@ -1777,32 +1808,133 @@ fn check_qos(
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
+    game: &mut GameCapture,
+    display: usize,
+    monitor: bool,
 ) -> ResultType<()> {
-    let mut video_qos = VIDEO_QOS.lock().unwrap();
-    *spf = video_qos.spf();
-    if *ratio != video_qos.ratio() {
-        *ratio = video_qos.ratio();
-        if encoder.support_changing_quality() {
-            allow_err!(encoder.set_quality(*ratio));
-            video_qos.store_bitrate(encoder.bitrate());
+    use crate::gaming::protocol::Offer;
+    let backend = encoder.game_backend();
+    let enabled = monitor
+        && backend != 0
+        && !game.disabled
+        && Config::get_option("enable-game-stream") != "N"
+        && Config::get_option(if backend == 1 {
+            "game-qsv-memory"
         } else {
-            // Now only vaapi doesn't support changing quality
-            if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {
-                log::info!("switch to change quality");
-                bail!("SWITCH");
-            }
-        }
-    }
-    if client_record != video_qos.record() {
-        log::info!("switch due to record changed");
+            "game-qsv-texture"
+        }) != "N"
+        && Config::get_option("enable-abr") != "N";
+    let mut q = VIDEO_QOS.lock().unwrap();
+    *spf = q.spf();
+    game.skip = false;
+    game.fps = 0;
+    if client_record != q.record() {
+        q.game.invalidate();
         bail!("SWITCH");
     }
     if second_instant.elapsed() > Duration::from_secs(1) {
         *second_instant = Instant::now();
-        video_qos.update_display_data(&name, *send_counter);
+        q.update_display_data(name, *send_counter);
         *send_counter = 0;
     }
-    drop(video_qos);
+    q.game.offer = enabled.then_some(Offer {
+        display,
+        backend,
+        ..Default::default()
+    });
+    if q.game.active.as_ref().is_some_and(|a| {
+        !enabled
+            || a.display != display
+            || a.expired()
+            || a.overshoot >= 2000
+            || !q.game_allowed(a.id)
+    }) {
+        game.disabled |= q.game.active.as_ref().is_some_and(|a| a.overshoot >= 2000);
+        q.game.revoke(if game.disabled { 8 } else { 6 });
+    }
+    if let Some(a) = q.game.active.as_mut() {
+        let (age, key, progress) = a.tx.oldest();
+        let now = a.now();
+        game.skip = a.control.pressure(now, age, key, progress) || (a.overshoot >= 1000 && age > 0);
+        if game.skip {
+            a.drops = a.drops.saturating_add(1);
+        }
+        game.fps = a.control.fps;
+        *spf = Duration::from_nanos(1_000_000_000 / game.fps as u64);
+        let gen = a.gen;
+        let rate = a.control.rate;
+        let applied = a.applied;
+        if game.gen != gen {
+            game.gen = gen;
+            game.failures = 0;
+        }
+        if applied != 0 && rate.abs_diff(applied) * 20 < applied && applied <= a.control.cap {
+            return Ok(());
+        }
+        if game
+            .changed
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+        {
+            game.skip |= game.restore && encoder.bitrate() > a.control.cap;
+            return Ok(());
+        }
+        // Only this capture thread owns the codec. Never hold shared QoS while in a driver.
+        drop(q);
+        let ok = encoder.set_game_rate(rate).is_ok();
+        game.changed = Some(Instant::now());
+        game.restore |= ok;
+        let mut q = VIDEO_QOS.lock().unwrap();
+        if let Some(a) = q
+            .game
+            .active
+            .as_mut()
+            .filter(|a| a.gen == gen && a.display == display)
+        {
+            if ok {
+                game.failures = 0;
+                a.applied = rate;
+                q.store_bitrate(rate);
+            } else {
+                game.failures += 1;
+                if game.failures >= 2 {
+                    game.disabled = true;
+                    q.game.offer = None;
+                    q.game.revoke(8);
+                }
+            }
+        } else {
+            game.skip = true;
+        }
+        return Ok(());
+    }
+    let desired = q.ratio();
+    let switch = !q.in_vbr_state() && !q.latest_quality().is_custom();
+    drop(q);
+    if game.restore || *ratio != desired {
+        if encoder.support_changing_quality() {
+            if game
+                .changed
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+                && !game.restore
+            {
+                return Ok(());
+            }
+            if encoder.set_quality(desired).is_ok() {
+                game.restore = false;
+                *ratio = desired;
+                VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
+            } else if game.restore {
+                bail!("SWITCH");
+            } else {
+                game.changed = Some(Instant::now());
+            }
+        } else {
+            *ratio = desired;
+            if switch {
+                bail!("SWITCH");
+            }
+        }
+    }
     Ok(())
 }
 

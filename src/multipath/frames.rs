@@ -136,12 +136,12 @@ impl Flights {
 
 pub(super) async fn send(
     conn: &Connection,
-    mut upload: mpsc::Receiver<Arc<Message>>,
+    mut upload: mpsc::Receiver<crate::gaming::Upload>,
     refresh: Refresh,
 ) -> ResultType<()> {
     let mut pending = Flights::default();
     let mut adjust_at = Instant::now();
-    while let Some(msg) = upload.recv().await {
+    while let Some((msg,mut ticket)) = upload.recv().await {
         let Some(message::Union::VideoFrame(vf)) = &msg.union else {
             bail!("expected video")
         };
@@ -158,6 +158,7 @@ pub(super) async fn send(
             adjust_at = now + Duration::from_millis(250);
         }
         pending.before_frame(display, key, &refresh, now, conn.rtt())?;
+        if let Some(t)=ticket.as_mut(){t.start(3,Some(conn.rtt().as_millis().min(3000)as u32));}
         let stream = timeout(STALL, async {
             let mut stream = conn.open_uni().await?;
             // The encrypted control copy has priority 8.
@@ -170,6 +171,7 @@ pub(super) async fn send(
             Ok::<_, hbb_common::anyhow::Error>(stream)
         })
         .await??;
+        if let Some(t)=ticket.as_mut(){t.sent();}
         refresh.pressure(now.elapsed(), key);
         if pending.inflight.len() == LIMIT as usize {
             // Dropping a finished handle leaves reliable delivery intact.

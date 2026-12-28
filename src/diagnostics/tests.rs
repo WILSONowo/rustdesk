@@ -139,6 +139,7 @@ async fn paired_scope_first_frame_and_no_raw_data() {
                         t.start -= Duration::from_secs(11);
                         t.window(false);
                         assert_eq!(t.report.detail.windows[0].pipeline.as_ref().unwrap().encode_us, 2200);
+                        assert_eq!(t.report.detail.windows[0].pipeline.as_ref().unwrap().tails_ms[2], [3;3]);
                     });
                 }
                 switched("QUIC relay");

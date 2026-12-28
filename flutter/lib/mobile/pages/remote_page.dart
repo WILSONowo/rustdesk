@@ -232,6 +232,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
+      bind.sessionSetFlutterOption(sessionId: gFFI.sessionId,
+          k: 'game-paused', v: state == AppLifecycleState.paused ? 'Y' : '');
+    }
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }

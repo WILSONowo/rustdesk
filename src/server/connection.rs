@@ -269,6 +269,7 @@ pub struct ConnInner {
     id: i32,
     tx: Option<Sender>,
     tx_video: Option<Sender>,
+    timing: crate::gaming::Tx,
     first_encode: Option<Arc<crate::diagnostics::Frame>>,
 }
 
@@ -384,6 +385,7 @@ impl TerminalUserToken {
     }
 }
 pub struct Connection<'a> {
+    game: crate::gaming::protocol::Guard,
     inner: ConnInner,
     display_idx: usize,
     stream: &'a mut Stream,
@@ -505,7 +507,7 @@ pub struct Connection<'a> {
 
 impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
-        Self { id, tx, tx_video, first_encode: None }
+        Self { id, tx, tx_video, timing: Default::default(), first_encode: None }
     }
 }
 
@@ -544,9 +546,15 @@ impl Subscriber for ConnInner {
         } else {
             self.tx.as_mut()
         };
-        tx.map(|tx| {
-            allow_err!(tx.send((Instant::now(), msg)));
-        });
+        if let Some(tx) = tx {
+            let at = Instant::now();
+            if let Some(message::Union::VideoFrame(vf)) = &msg.union {
+                self.timing.push(at.into(), vf);
+            }
+            if tx.send((at, msg)).is_err() {
+                drop(self.timing.ticket(at.into()));
+            }
+        }
     }
 }
 
@@ -642,10 +650,12 @@ impl Connection<'_> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
         let mut conn = Connection {
+            game: Default::default(),
             inner: ConnInner {
                 id,
                 tx: Some(tx),
                 tx_video: Some(tx_video),
+                timing: Default::default(),
                 first_encode: crate::diagnostics::frame(),
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
@@ -1139,6 +1149,7 @@ impl Connection<'_> {
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
+                                    if bytes.len()>264 && matches!(&msg_in.union,Some(message::Union::GameStream(_))){continue;}
                                     if !conn.on_message(msg_in).await {
                                         break;
                                     }
@@ -1196,6 +1207,7 @@ impl Connection<'_> {
                     slot.await;
                     rx_video.recv().await
                 } => {
+                    let mut ticket = conn.inner.timing.ticket(instant.into());
                     #[cfg(windows)]
                     if crate::privacy_mode::queued_before_layout(instant.into()) {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
@@ -1209,7 +1221,9 @@ impl Connection<'_> {
                         }
                     }
                     if conn.media.active() && matches!(&value.union, Some(message::Union::VideoFrame(_))) {
-                        if conn.media.enqueue(&value) {
+                        if conn.media.enqueue_timed(&value, Some(conn.inner.timing.ticket(instant.into()))) {
+                            // The upload worker now owns this queue entry.
+                            ticket.detach();
                             if let Some(display) = conn.media.take_refresh() {
                                 conn.refresh_video_display(Some(display));
                             }
@@ -1221,10 +1235,12 @@ impl Connection<'_> {
                         }
                         conn.refresh_video_display(None);
                     }
+                    if matches!(value.union, Some(message::Union::VideoFrame(_))) {ticket.start(1, None);}
                     if let Err(err) = conn.stream.send(&value as &Message).await {
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
+                    ticket.sent();
                 },
                 Some((instant, value)) = rx.recv() => {
                     let latency = instant.elapsed().as_millis() as i64;
@@ -1349,7 +1365,9 @@ impl Connection<'_> {
                 }
                 _ = test_delay_timer.tick() => {
                     if let Ok(q) = video_service::VIDEO_QOS.try_lock() {
-                        crate::diagnostics::host_rate(q.fps(), q.viewer_count());
+                        let game=q.game.active.as_ref().filter(|s|s.id==id);
+                        crate::diagnostics::host_game(game);
+                        crate::diagnostics::host_rate(game.map_or_else(||q.fps(),|s|s.control.fps), q.viewer_count());
                     }
                     crate::diagnostics::host_tick();
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2292,6 +2310,7 @@ impl Connection<'_> {
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
+            game_stream_v1: cfg!(windows) && self.authed_conn_type()==Some(AuthConnType::Remote) && Config::get_option("enable-game-stream")!="N",
             media_route_v1: self.media.enabled() && self.authed_conn_type() == Some(AuthConnType::Remote),
             primary_frames_v1: self.authed_conn_type() == Some(AuthConnType::Remote)
                 && self.media.bind_primary(&self.stream),
@@ -3440,6 +3459,18 @@ impl Connection<'_> {
                 return true;
             }
             match msg.union {
+                Some(message::Union::GameStream(m)) => {
+                    if cfg!(windows) && self.authed_conn_type()==Some(AuthConnType::Remote) {
+                        let id=self.inner.id;
+                        let enabled=Config::get_option("enable-game-stream")!="N";
+                        let reply={
+                            let mut q=video_service::VIDEO_QOS.lock().unwrap();
+                            let eligible=enabled&&q.game_allowed(id);
+                            self.game.handle(&mut q.game,eligible,id,self.display_idx,&self.inner.timing,m)
+                        };
+                        if let Some(reply)=reply {self.inner.send(reply.into());}
+                    }
+                }
                 Some(message::Union::MediaRoute(control)) => {
                     if self.authed_conn_type() == Some(AuthConnType::Remote) && self.media.receive(control) {
                         self.media.attach_control(&mut self.stream);
