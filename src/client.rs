@@ -976,19 +976,18 @@ impl Client {
         let mut observed_v6 = false;
         let observed_socket = v6_jobs.join_next().await;
         let observed_quic = quic_jobs.join_next().await.and_then(Result::ok).flatten();
-        let usable_observation = || {
-            fresh_observation(&observer_server, &rendezvous_server, observation_start.elapsed())
+        let usable_observation = (observed_quic.is_some() || observed_socket.is_some())
+            && fresh_observation(&observer_server, &rendezvous_server, observation_start.elapsed())
                 && !interface.is_force_relay()
-                && crate::multipath::initial_v6::allowed(&rendezvous_server, &key)
-        };
+                && crate::multipath::initial_v6::allowed(&rendezvous_server, &key);
         if let Some(Ok(Some((s, address)))) = observed_socket {
-            if usable_observation() {
+            if usable_observation {
                 ipv6 = (Some(s), Some(address));
                 observed_v6 = true;
                 log::info!("MP4.1: offering signed IPv6 on first connection");
             }
         }
-        let quic = observed_quic.filter(|_| usable_observation());
+        let quic = observed_quic.filter(|_| usable_observation);
         crate::diagnostics::observed(udp_nat_port > 0, ipv6.1.is_some(), quic.is_some());
         let mut quic_attempt = None;
         let webrtc_sdp_offer = webrtc_offerer
