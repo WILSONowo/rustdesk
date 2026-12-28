@@ -2,7 +2,7 @@
 
 RustDeskRev 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
 
-[1.0.8 选路与游戏兼容](docs/multipath/1.0.8-release.zh-CN.md) · [1.0.7 画质与连接诊断](docs/multipath/1.0.7-release.zh-CN.md) · [1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
+[1.0.9 直连与画面节奏](docs/multipath/1.0.9-release.zh-CN.md) · [1.0.8 选路与游戏兼容](docs/multipath/1.0.8-release.zh-CN.md) · [1.0.7 画质与连接诊断](docs/multipath/1.0.7-release.zh-CN.md) · [1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
 
 ## 开始使用
 
