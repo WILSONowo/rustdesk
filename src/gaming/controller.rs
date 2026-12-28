@@ -164,13 +164,19 @@ impl Controller {
         if pressure && !decoder && !s.local && s.blocked < 50 {
             self.cut(now, 85);
         }
+        // A single expensive intra frame should hold upward probes, not
+        // halve the frame rate for the next several seconds.
+        if s.local && !old.local && !decoder {
+            self.healthy = 0;
+            return;
+        }
         if decoder || s.local {
             self.reason = if decoder { 2 } else { 3 };
             self.healthy = 0;
-            if now >= self.decode_hold || self.fps > 30 {
+            if s.overflow || now >= self.decode_hold || (decoder && self.fps > 30) {
                 self.slower();
+                self.decode_hold = now + 1500;
             }
-            self.decode_hold = now + 3000;
             return;
         }
         if self.rate < self.reference
@@ -212,7 +218,11 @@ impl Controller {
             return;
         }
         let step = if self.startup { 500 } else { 1000 };
-        if self.fps < 60 && (self.fps == 15 || !self.constrained || self.rate >= self.reference) {
+        // Recover one rung even before the previous bitrate ceiling is
+        // reached, provided the path has had sustained healthy delivery.
+        let quiet = self.healthy >= 3000 && self.cap >= self.reference
+            && self.last_cut.is_none_or(|t| now >= t + 3000);
+        if self.fps < 60 && (self.fps == 15 || !self.constrained || self.rate >= self.reference || quiet) {
             if now < self.decode_hold {
                 return;
             }
@@ -261,9 +271,16 @@ impl Pacer {
             self.idx = 0;
         }
         let f = fps.max(1) as u64;
-        let due = (end.saturating_sub(self.base) * f) / 1_000_000_000;
-        self.idx = (self.idx + 1).max(due + 1);
-        self.base + (self.idx * 1_000_000_000).div_ceil(f)
+        self.idx += 1;
+        let next = self.base + (self.idx * 1_000_000_000).div_ceil(f);
+        // A frame taking 17 ms at 60 Hz used to sleep until 33.3 ms.
+        // Start the next capture now, without carrying debt into later slots.
+        if next <= end {
+            self.base = end;
+            self.idx = 0;
+            return end;
+        }
+        next
     }
 }
 
@@ -343,6 +360,20 @@ mod tests {
         }
     }
     #[test]
+    fn mp65_isolated_local_stall_does_not_throttle_motion() {
+        let mut c = active();
+        let rate = c.rate;
+        c.update(5250, Sample {local:true, ..ok()});
+        assert_eq!(c.fps, 60);
+        c.update(5500, Sample {local:true, ..ok()});
+        assert_eq!(c.fps, 45);
+        c.update(5750, Sample {local:true, ..ok()});
+        assert_eq!((c.fps,c.rate), (45,rate));
+        for i in 1..=20 { c.update(5750+i*250, ok()); }
+        assert_eq!(c.fps, 60);
+    }
+
+    #[test]
     fn mp62_rational() {
         let mut p = Pacer::default();
         let mut at = 0;
@@ -351,6 +382,22 @@ mod tests {
         }
         assert_eq!(at, 1000000000000);
         let next = p.next(at, at + 90000000, 60);
-        assert_eq!(next - at, 100000000);
+        assert_eq!(next - at, 90000000);
+    }
+
+    #[test]
+    fn mp65_late_capture_does_not_halve_throughput_or_burst() {
+        for fps in [30, 60, 90, 120] {
+            let period = 1_000_000_000_u64.div_ceil(fps as u64);
+            let mut p = Pacer::default();
+            let mut at = 0;
+            for _ in 0..1000 {
+                let end = at + period + 300_000;
+                at = p.next(at, end, fps);
+                assert_eq!(at, end);
+            }
+            assert_eq!(p.next(at, at + 1, fps), at + period);
+            assert_eq!(p.next(at + period, at + period + 1, 15), at + period + 66_666_667);
+        }
     }
 }

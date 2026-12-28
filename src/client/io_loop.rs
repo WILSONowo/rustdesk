@@ -1751,7 +1751,9 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             // Two consecutive samples with >100ms of queued work. A brief
             // burst must not permanently depress the normal desktop target.
-            if let Some(cap) = ctl.queue_cap(if thread.recent_wait >= 65 {len.max(last_auto_fps/10+3)} else {len}, last_auto_fps) {
+            if let Some(cap) = ctl.queue_cap(
+                pressure_depth(thread.recent_wait, len, last_auto_fps), last_auto_fps,
+            ) {
                 pressure_cap = pressure_cap.min(cap);
                 ctl.idle_counter = 0;
                 return Some(false);
@@ -3406,6 +3408,26 @@ struct FpsControl {
     idle_counter: usize,
     inactive_counter: usize,
     pressure: u8,
+}
+
+// A peak from a drained queue must not throttle subsequent motion.
+// Require a live backlog and at least two frame intervals of waiting.
+fn pressure_depth(wait_ms: u32, depth: usize, fps: usize) -> usize {
+    let threshold = 2000_usize.div_ceil(fps.clamp(5, 120)).clamp(32, 100);
+    if depth > 1 && wait_ms as usize >= threshold {
+        depth.max(fps / 10 + 3)
+    } else {
+        depth
+    }
+}
+
+#[test]
+fn mp65_no_pressure_after_drain_and_protect_slow_sources() {
+    assert_eq!(pressure_depth(772, 0, 120), 0);
+    assert_eq!(pressure_depth(60, 2, 30), 2);
+    let mut c = FpsControl::default();
+    assert_eq!(c.queue_cap(pressure_depth(35, 2, 120),120), None);
+    assert_eq!(c.queue_cap(pressure_depth(36, 2, 120),120), Some(96));
 }
 
 impl FpsControl {

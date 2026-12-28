@@ -596,14 +596,11 @@ class QualityMonitor extends StatelessWidget {
                     children: [
                       _row("Speed", qualityMonitorModel.data.speed ?? '-'),
                       _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      if (qualityMonitorModel.data.game != null)
-                        _row(translate("Game streaming"), qualityMonitorModel.data.game),
-                      _row("RTT", qualityMonitorModel.data.delay == null
-                          ? '-' : '${qualityMonitorModel.data.delay} ms'),
-                      if (qualityMonitorModel.data.mediaRtt != null)
-                        _row("QUIC RTT", qualityMonitorModel.data.mediaRtt),
-                      if (qualityMonitorModel.data.decodeQueue != null)
-                        _row("Wait/Dec", qualityMonitorModel.data.decodeQueue),
+                      // let delay be 0 if fps is 0
+                      _row(
+                          "Delay",
+                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                          rightColor: Colors.green),
                       _row("Target Bitrate",
                           "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
                       _row(

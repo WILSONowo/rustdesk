@@ -106,6 +106,11 @@ impl DerefMut for Encoder {
 }
 
 pub struct Decoder {
+    /// RAM image conversion only, separate from decoder and driver time.
+    pub conversion: Option<std::time::Duration>,
+    // Opt-in for an obsolete non-key picture only. Reference decoding still runs.
+    pub skip_rgb: bool,
+    pub rgb_deferred: bool,
     vp8: Option<VpxDecoder>,
     vp9: Option<VpxDecoder>,
     av1: Option<AomDecoder>,
@@ -602,6 +607,9 @@ impl Decoder {
             log::info!("create {format:?} decoder success");
         }
         Decoder {
+            conversion: None,
+            skip_rgb: false,
+            rgb_deferred: false,
             vp8,
             vp9,
             av1,
@@ -641,6 +649,8 @@ impl Decoder {
         _pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
+        self.conversion = None;
+        self.rgb_deferred = false;
         match frame {
             video_frame::Union::Vp8s(vp8s) => {
                 if let Some(vp8) = &mut self.vp8 {
@@ -673,7 +683,8 @@ impl Decoder {
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h264_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
+                    return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420,
+                        &mut self.conversion, self.skip_rgb, &mut self.rgb_deferred);
                 }
                 Err(anyhow!("don't support h264!"))
             }
@@ -687,7 +698,8 @@ impl Decoder {
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h265_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
+                    return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420,
+                        &mut self.conversion, self.skip_rgb, &mut self.rgb_deferred);
                 }
                 Err(anyhow!("don't support h265!"))
             }
@@ -774,15 +786,24 @@ impl Decoder {
         frames: &EncodedVideoFrames,
         rgb: &mut ImageRgb,
         i420: &mut Vec<u8>,
+        conversion: &mut Option<std::time::Duration>,
+        skip_rgb: bool,
+        deferred: &mut bool,
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
-            for image in decoder.decode(&h264.data)? {
-                // TODO: just process the last frame
-                if image.to_fmt(rgb, i420).is_ok() {
-                    ret = true;
-                }
+            let images = decoder.decode(&h264.data)?;
+            if images.is_empty() { continue; }
+            if skip_rgb {
+                *deferred = true;
+                ret = true;
+                continue;
             }
+            // Surfaces are borrowed only until the next decode. Prefer the
+            // newest complete output, falling back if its conversion fails.
+            let begin = std::time::Instant::now();
+            ret |= images.iter().rev().any(|image| image.to_fmt(rgb, i420).is_ok());
+            *conversion = Some(conversion.unwrap_or_default() + begin.elapsed());
         }
         return Ok(ret);
     }

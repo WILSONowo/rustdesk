@@ -1307,11 +1307,17 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         let interval = if encoder_warmed_up { spf } else { poll };
-        if game.fps!=0 && encoder_warmed_up {
-            let next=pacer.next(time.as_nanos() as u64,start.elapsed().as_nanos() as u64,game.fps);
-            std::thread::sleep(Duration::from_nanos(next).saturating_sub(start.elapsed()));
-        } else if elapsed < interval {
-            std::thread::sleep(interval - elapsed);
+        if encoder_warmed_up && vs.source.is_monitor() && !frame_controller.send_conn_ids.is_empty() {
+            let target = if game.fps != 0 { game.fps } else {
+                (1.0 / interval.as_secs_f64()).round().clamp(1.0, 120.0) as u32
+            };
+            let next = pacer.next(time.as_nanos() as u64, start.elapsed().as_nanos() as u64, target);
+            if let Some(rest) = Duration::from_nanos(next).checked_sub(start.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        } else {
+            pacer = Default::default();
+            if elapsed < interval { std::thread::sleep(interval - elapsed); }
         }
     }
 

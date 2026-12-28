@@ -202,3 +202,20 @@ fn playback_only_counts_decoded_frames_in_their_window() {
     host.window(false);
     assert!(host.report.detail.windows[0].playback.is_none());
 }
+
+#[test]
+fn mp65_processing_peaks_do_not_leak_across_windows() {
+    let mut t = trace(true);
+    t.report.stages.login = Some(1);
+    t.start -= Duration::from_secs(11);
+    let ms = Duration::from_millis;
+    t.frame.processing(Some(ms(9)), ms(140), Some(ms(13)), Some(ms(3)),
+        Some(ms(90000)), Some(true), false);
+    t.frame.processing(None, ms(10), None, None, None, None, true);
+    t.window(false);
+    let w = t.report.detail.windows[0].playback.as_ref().unwrap();
+    assert_eq!((w.init_ms, w.work_ms, w.convert_ms), (Some(9), Some(140), Some(13)));
+    assert_eq!((w.late, w.failures, w.submit_gap_ms), (1, 1, Some(60000)));
+    assert_eq!(w.output, "pixels");
+    assert!(t.frame.playback.lock().unwrap().work_ms.is_none());
+}

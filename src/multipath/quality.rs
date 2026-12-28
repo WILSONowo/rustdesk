@@ -97,6 +97,15 @@ impl Choice {
     }
 }
 
+// Only shorten completed, paired startup rounds. An unanswered ping still
+// gets the full period, including on a high latency or asymmetric path.
+fn early_check(family: u32, round: u32, direct: Option<Duration>, primary: Option<Duration>) -> bool {
+    matches!(family, 4 | 6)
+        && (1..=3).contains(&round)
+        && matches!((direct, primary), (Some(d), Some(p))
+            if d.max(p) <= Duration::from_millis(150) && d <= p + Duration::from_millis(2))
+}
+
 pub(super) fn signal(kind: Kind, attempt: u64, value: u32) -> MediaRoute {
     MediaRoute {
         kind: kind.into(),
@@ -167,6 +176,7 @@ pub(super) async fn monitor(
     let mut prepared = None;
     let mut ready = false;
     let mut last_relay_ping = 0;
+    let mut accelerated = 0;
     loop {
         tokio::select! {
             _ = timer.tick() => {
@@ -240,12 +250,34 @@ pub(super) async fn monitor(
                 }
             }
         }
+        if role == Role::Host && round != accelerated && !decision.selected
+            && early_check(family, round, direct, relay)
+        {
+            accelerated = round;
+            timer.reset_at(sent + Duration::from_millis(200));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mp65_pair_can_accelerate_only_authenticated_direct_startup() {
+        let ms = |n| Some(Duration::from_millis(n));
+        let mut choice = Choice::default();
+        for round in 1..=3 {
+            assert!(early_check(6, round, ms(42), ms(40)));
+            assert_eq!(choice.sample(ms(42), ms(40)),
+                if round == 3 { Action::Promote } else { Action::Wait });
+        }
+        assert!(!early_check(4, 4, ms(10), ms(10)));
+        assert!(!early_check(ALTERNATE, 1, ms(10), ms(40)));
+        assert!(!early_check(4, 1, ms(10), None));
+        assert!(!early_check(6, 2, ms(151), ms(151)));
+        assert!(!early_check(6, 2, ms(80), ms(40)));
+    }
 
     #[test]
     fn send_window_tracks_congestion_with_hard_bounds() {

@@ -4126,6 +4126,23 @@ fn superseded(depth: usize, protected: bool, since: Option<Duration>) -> bool {
     !protected && depth >= 2 && since.is_some_and(|age| age < Duration::from_millis(16))
 }
 
+// Even under continuous pressure keep submitting fresh pictures.
+fn defer_rgb(depth: usize, protected: bool, wait: Duration, since: Option<Duration>) -> bool {
+    !protected && depth >= 2 && wait >= Duration::from_millis(50)
+        && since.is_some_and(|d| d < Duration::from_millis(25))
+}
+
+#[test]
+fn mp65_decode_without_rgb_only_for_replaced_pictures() {
+    let ms = Duration::from_millis;
+    assert!(defer_rgb(2, false, ms(55), Some(ms(10))));
+    assert!(!defer_rgb(20, false, ms(55), None));
+    assert!(!defer_rgb(20, true, ms(100), Some(ms(1))));
+    assert!(!defer_rgb(1, false, ms(100), Some(ms(1))));
+    assert!(!defer_rgb(20, false, ms(100), Some(ms(25))));
+    assert!(!defer_rgb(20, false, ms(49), Some(ms(1))));
+}
+
 #[test]
 fn mp63_preserve_refresh_and_bound_catchup() {
     assert!(!superseded(20, false, None));
@@ -4153,6 +4170,7 @@ pub fn start_video_thread<F, T>(
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
+    let timing = crate::diagnostics::frame();
     let mut last_chroma = None;
     let is_view_camera = session.is_view_camera();
 
@@ -4192,7 +4210,8 @@ pub fn start_video_thread<F, T>(
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
-                        if video_handler.is_none() {
+                        let opening = video_handler.is_none();
+                        if opening {
                             let mut handler = VideoHandler::new(format, display);
                             let record_state = session.lc.read().unwrap().record_state;
                             let record_permission = session.lc.read().unwrap().record_permission;
@@ -4207,16 +4226,29 @@ pub fn start_video_thread<F, T>(
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
                             let protected = format_changed || is_view_camera || crate::gaming::payload(&vf).1;
-                            match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
+                            let wait = start.saturating_duration_since(queued);
+                            handler.decoder.skip_rgb = defer_rgb(video_queue.read().unwrap().len(),
+                                protected || handler.record || handler.first_frame, wait,
+                                last_submit.map(|t| t.elapsed()));
+                            let init = opening.then(|| start.elapsed());
+                            let work_start = std::time::Instant::now();
+                            let result = handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
+                            let work = work_start.elapsed();
+                            if !matches!(result, Ok(true)) {
+                                if let Some(t) = &timing {
+                                    t.processing(init, work, None, None, None, None, result.is_err());
+                                }
+                            }
+                            match result {
                                 Ok(true) => {
-                                    let wait = start.saturating_duration_since(queued);
                                     latency.record(wait, start.elapsed());
                                     let depth = video_queue.read().unwrap().len();
                                     let since = last_submit.map(|t| t.elapsed());
-                                    let skip = superseded(depth, protected, since)
+                                    let skip = handler.decoder.rgb_deferred || superseded(depth, protected, since)
                                         || (!protected && depth > 0 && wait >= Duration::from_millis(50)
                                             && since.is_some_and(|d| d < Duration::from_millis(25)));
-                                    if !skip { last_submit = Some(std::time::Instant::now()); }
+                                    let callback = std::time::Instant::now();
+                                    if !skip { last_submit = Some(callback); }
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
@@ -4224,6 +4256,12 @@ pub fn start_video_thread<F, T>(
                                         pixelbuffer,
                                         skip,
                                     );
+                                    if let Some(t) = &timing {
+                                        let conversion = handler.decoder.conversion;
+                                        t.processing(init, work.saturating_sub(conversion.unwrap_or_default()),
+                                            conversion, (!skip).then(|| callback.elapsed()),
+                                            since.filter(|_| !skip), Some(pixelbuffer), false);
+                                    }
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

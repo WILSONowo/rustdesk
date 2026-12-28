@@ -162,6 +162,7 @@ impl Local {
     pub(crate) fn accept(self, id: &str, wire: &Bytes) -> Option<Attempt> {
         let pk = crate::common::get_rs_pk(&self.key)?;
         let peer = verify(&pk, id, Role::Host, wire, &self.wire)?;
+        crate::diagnostics::quic_answer();
         Some(Attempt {
             local: self,
             peer,

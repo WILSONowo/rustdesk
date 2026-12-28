@@ -514,11 +514,13 @@ impl Route {
         let (offer_port, attach) = oneshot::channel();
         let refresh = super::frames::Refresh::default();
         let requested = refresh.clone();
+        let timing = crate::diagnostics::frame();
         let task = tokio::spawn(async move {
             let started = Instant::now();
             let handshake = policy.establish(offer, attempt, &status, &mut inputs, &outputs);
             match timeout(Duration::from_secs(15), handshake).await {
                 Ok(Ok((link, backup_control))) => {
+                    if let Some(t) = timing { t.authenticated(); }
                     let backup = if backup_control {
                         let (port, tunnel) = Port::pair();
                         if offer_port.send(port).is_err() {
@@ -807,10 +809,12 @@ impl Route {
                     };
                     match control.kind.enum_value() {
                         Ok(Kind::PREPARE) => {
+                            crate::diagnostics::media_phase(false);
                             self.prepared = true;
                             self.family = control.families;
                         }
                         Ok(Kind::READY) => {
+                            crate::diagnostics::media_phase(true);
                             self.active = true;
                             self.key_deadline = Some((Instant::now() + Duration::from_millis(1500), false));
                             self.family = control.families;

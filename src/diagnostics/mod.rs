@@ -137,6 +137,10 @@ struct Detail {
     ready: Option<u32>,
     selected: Option<u32>,
     physical: bool,
+    quic_answer_ms: Option<u32>,
+    authenticated_ms: Option<u32>,
+    prepared_ms: Option<u32>,
+    ready_ms: Option<u32>,
     windows: Vec<Window>,
 }
 
@@ -161,6 +165,17 @@ struct Window {
     max_gap: Option<u32>,
     stalls: u32,
     split: bool,
+}
+
+pub(crate) fn quic_answer() {
+    with(|t| { t.report.detail.quic_answer_ms.get_or_insert(elapsed(t.start)); });
+}
+pub(crate) fn media_phase(ready: bool) {
+    with(|t| {
+        let d = &mut t.report.detail;
+        let slot = if ready { &mut d.ready_ms } else { &mut d.prepared_ms };
+        slot.get_or_insert(elapsed(t.start));
+    });
 }
 
 pub(crate) fn manual() { with(|t| t.report.detail.manual = true); }
@@ -253,6 +268,7 @@ pub(crate) struct Frame {
     decoded: AtomicU32,
     submitted: AtomicU32,
     painted: AtomicU32,
+    authenticated: AtomicU32,
     playback: Mutex<Playback>,
     pipeline: Mutex<Samples>,
     encoded: OnceLock<Encoded>,
@@ -377,6 +393,15 @@ fn codec_name(codec: scrap::CodecFormat) -> &'static str {
 
 #[derive(Serialize)]
 struct Playback {
+    init_ms: Option<u32>,
+    work_ms: Option<u32>,
+    convert_ms: Option<u32>,
+    callback_ms: Option<u32>,
+    submit_gap_ms: Option<u32>,
+    late: u32,
+    failures: u32,
+    mixed: bool,
+    output: &'static str,
     wait_ms: Option<u32>,
     decode_ms: Option<u32>,
     media_rtt: Option<u32>,
@@ -388,7 +413,8 @@ struct Playback {
 }
 impl Default for Playback {
     fn default() -> Self {
-        Self { wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
+        Self { init_ms: None, work_ms: None, convert_ms: None, callback_ms: None,
+            submit_gap_ms: None, late: 0, failures: 0, mixed: false, output: "unknown", wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
     }
 }
 
@@ -402,7 +428,9 @@ pub(crate) fn playback_cost(wait:Option<u32>, decode:Option<u32>, media:Option<u
 }
 
 pub(crate) fn playback_mode(label: &str) {
-    with(|t| t.frame.playback.lock().unwrap().mode = match label {
+    with(|t| {
+        let mut p = t.frame.playback.lock().unwrap();
+        let mode = match label {
         "" => "standard",
         "pending" => "pending",
         "unsupported" => "unsupported",
@@ -415,10 +443,35 @@ pub(crate) fn playback_mode(label: &str) {
         "off-7" | "off-8" => "encoder",
         s if s.contains(" FPS") => "game",
         _ => "fallback",
+        };
+        if p.mode != mode && p.received > 0 { p.mixed = true; }
+        p.mode = mode;
     });
 }
 
 impl Frame {
+    pub(crate) fn authenticated(&self) { self.mark(&self.authenticated); }
+
+    pub(crate) fn processing(&self, init: Option<Duration>, work: Duration,
+        convert: Option<Duration>, callback: Option<Duration>, gap: Option<Duration>,
+        output: Option<bool>, error: bool) {
+        let mut p = self.playback.lock().unwrap();
+        let peak = |x: Option<u32>, y: Option<Duration>| {
+            x.max(y.map(|d| d.as_millis().min(60000) as u32))
+        };
+        p.init_ms = peak(p.init_ms, init);
+        p.work_ms = peak(p.work_ms, Some(work));
+        p.convert_ms = peak(p.convert_ms, convert);
+        p.callback_ms = peak(p.callback_ms, callback);
+        p.submit_gap_ms = peak(p.submit_gap_ms, gap);
+        if work >= Duration::from_millis(100) { p.late = (p.late + 1).min(1_000_000); }
+        if error { p.failures = (p.failures + 1).min(1_000_000); }
+        if let Some(pixel) = output {
+            let kind = if pixel { "pixels" } else { "texture" };
+            p.output = if p.output == "unknown" || p.output == kind { kind } else { "mixed" };
+        }
+    }
+
     pub(crate) fn playback_result(&self, submitted: bool, skipped: bool) {
         let mut v = self.playback.lock().unwrap();
         if v.decoded < 1_000_000 {
@@ -571,6 +624,7 @@ impl Trace {
                 decoded: 0.into(),
                 submitted: 0.into(),
                 painted: 0.into(),
+                authenticated: 0.into(),
                 playback: Mutex::default(),
                 pipeline: Mutex::default(),
                 encoded: OnceLock::new(),
@@ -621,6 +675,7 @@ impl Trace {
             }
         }
         r.duration_ms = elapsed(self.start).max(1);
+        r.detail.authenticated_ms = read(&self.frame.authenticated).filter(|ms| *ms <= r.duration_ms);
         self.last_upload = Instant::now();
         upload::submit(r, self.generation);
     }
