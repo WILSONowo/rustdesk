@@ -110,6 +110,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _enableQuicRelay = true;
   var _enableBackupConnection = true;
   var _allowAdaptiveVideo = false;
+  var _physicalDirect = false;
   var _enableWebrtc = false;
   var _isUsingPublicServer = false;
   var _allowAskForNoteAtEndOfConnection = false;
@@ -157,6 +158,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     _enableQuicRelay = mainGetBoolOptionSync(kOptionEnableQuicRelay);
     _enableBackupConnection = mainGetBoolOptionSync(kOptionEnableBackupConnection);
     _allowAdaptiveVideo = mainGetBoolOptionSync(kOptionAllowAdaptiveVideo);
+    _physicalDirect = mainGetBoolOptionSync('enable-physical-direct');
     _enableWebrtc = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
     _allowAskForNoteAtEndOfConnection =
         mainGetLocalBoolOptionSync(kOptionAllowAskForNoteAtEndOfConnection);
@@ -864,6 +866,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     if (mounted) setState(() => _allowAdaptiveVideo = value);
                   },
           ),
+          if (isAndroid)
+            SettingsTile.switchTile(
+              title: optionHelpLabel('Use physical adapters for remote sessions', 'session-adapter-tip'),
+              initialValue: _physicalDirect,
+              onToggle: isOptionFixed('enable-physical-direct') ? null : (v) async {
+                await mainSetBoolOption('enable-physical-direct', v);
+                final value = await mainGetBoolOption('enable-physical-direct');
+                if (mounted) setState(() => _physicalDirect = value);
+              },
+            ),
           if (!incomingOnly)
             SettingsTile.switchTile(
               title: optionHelpLabel('Enable TCP hole punching', 'tcp-punch-tip'),

@@ -377,6 +377,9 @@ fn codec_name(codec: scrap::CodecFormat) -> &'static str {
 
 #[derive(Serialize)]
 struct Playback {
+    wait_ms: Option<u32>,
+    decode_ms: Option<u32>,
+    media_rtt: Option<u32>,
     received: u32,
     decoded: u32,
     submitted: u32,
@@ -385,8 +388,17 @@ struct Playback {
 }
 impl Default for Playback {
     fn default() -> Self {
-        Self { received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
+        Self { wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
     }
+}
+
+pub(crate) fn playback_cost(wait:Option<u32>, decode:Option<u32>, media:Option<u32>) {
+    with(|t| {
+        let mut p=t.frame.playback.lock().unwrap();
+        p.wait_ms=p.wait_ms.max(wait);
+        p.decode_ms=p.decode_ms.max(decode);
+        p.media_rtt=media;
+    });
 }
 
 pub(crate) fn playback_mode(label: &str) {
@@ -395,7 +407,11 @@ pub(crate) fn playback_mode(label: &str) {
         "pending" => "pending",
         "unsupported" => "unsupported",
         "timeout" => "timeout",
+        "off-4" => "limit",
+        "off-9" => "resolution",
         "off-6" => "session",
+        s if s.ends_with(" FPS · HW") => "paced_hw",
+        s if s.ends_with(" FPS · SW") => "paced_sw",
         "off-7" | "off-8" => "encoder",
         s if s.contains(" FPS") => "game",
         _ => "fallback",

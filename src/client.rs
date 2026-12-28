@@ -840,7 +840,7 @@ impl Client {
         // into_inner() once the stream is adopted into a connection attempt.
         let mut webrtc_offerer = webrtc_offerer.map(OffererGuard::new);
         let mut start = Instant::now();
-        let mut socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await;
+        let mut socket = crate::multipath::physical::signal(&rendezvous_server, CONNECT_TIMEOUT).await;
         debug_assert!(!servers.contains(&rendezvous_server));
         let rtt = start.elapsed();
         log::debug!("TCP connection establishment time used: {:?}", rtt);
@@ -848,7 +848,7 @@ impl Client {
             log::info!("try the other servers: {:?}", servers);
             for server in servers {
                 let server = check_port(server, RENDEZVOUS_PORT);
-                socket = connect_tcp(&*server, CONNECT_TIMEOUT).await;
+                socket = crate::multipath::physical::signal(&server, CONNECT_TIMEOUT).await;
                 if socket.is_ok() {
                     rendezvous_server = server;
                     break;
@@ -915,7 +915,7 @@ impl Client {
                         err
                     );
                     webrtc_offerer = None;
-                    socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await?;
+                    socket = crate::multipath::physical::signal(&rendezvous_server, CONNECT_TIMEOUT).await?;
                     my_addr = socket.local_addr();
                 }
             }
@@ -1977,8 +1977,8 @@ impl Client {
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
-        let mut conn = connect_tcp(
-            crate::common::relay_target(relay_server, ipv4 || use_ws_proxy),
+        let mut conn = crate::multipath::physical::signal(
+            &crate::common::relay_target(relay_server, ipv4 || use_ws_proxy),
             CONNECT_TIMEOUT,
         )
         .await
@@ -4106,7 +4106,7 @@ impl LoginConfigHandler {
 /// Media data.
 pub enum MediaData {
     VideoQueue,
-    VideoFrame(Box<VideoFrame>),
+    VideoFrame(Box<VideoFrame>, std::time::Instant),
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
     Reset,
@@ -4142,7 +4142,8 @@ pub fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<RwLock<ArrayQueue<(VideoFrame, std::time::Instant)>>>,
+    latency: Arc<io_loop::PlaybackCost>,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     discard_queue: Arc<RwLock<bool>>,
@@ -4167,11 +4168,11 @@ pub fn start_video_thread<F, T>(
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
-                    MediaData::VideoFrame(_) | MediaData::VideoQueue => {
-                        let vf = match data {
-                            MediaData::VideoFrame(vf) => {
+                    MediaData::VideoFrame(..) | MediaData::VideoQueue => {
+                        let (vf, queued) = match data {
+                            MediaData::VideoFrame(vf, at) => {
                                 *discard_queue.write().unwrap() = false;
-                                *vf
+                                (*vf, at)
                             }
                             MediaData::VideoQueue => {
                                 if let Some(vf) = video_queue.read().unwrap().pop() {
@@ -4208,8 +4209,13 @@ pub fn start_video_thread<F, T>(
                             let protected = format_changed || is_view_camera || crate::gaming::payload(&vf).1;
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
-                                    let skip = superseded(video_queue.read().unwrap().len(), protected,
-                                        last_submit.map(|t| t.elapsed()));
+                                    let wait = start.saturating_duration_since(queued);
+                                    latency.record(wait, start.elapsed());
+                                    let depth = video_queue.read().unwrap().len();
+                                    let since = last_submit.map(|t| t.elapsed());
+                                    let skip = superseded(depth, protected, since)
+                                        || (!protected && depth > 0 && wait >= Duration::from_millis(50)
+                                            && since.is_some_and(|d| d < Duration::from_millis(25)));
                                     if !skip { last_submit = Some(std::time::Instant::now()); }
                                     video_callback(
                                         display,

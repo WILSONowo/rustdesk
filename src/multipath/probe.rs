@@ -92,7 +92,6 @@ pub(super) async fn observe(
 // Race signed observations. Only the validated socket is retained. Losing
 // probes share the global permit budget and are dropped on cancellation.
 pub(super) async fn observe_best(hbbs: SocketAddr, pk: sign::PublicKey, token: [u8;32]) -> ResultType<Option<Candidate>> {
-    #[cfg(windows)]
     if super::physical::allowed() && routable(hbbs.ip()) && hbbs.port() >= 1024 {
         let system=observe(hbbs,pk,token);
         let hardware=observe_on(hbbs,pk,token,true);
@@ -123,7 +122,6 @@ async fn observe_on(hbbs: SocketAddr,pk:sign::PublicKey,token:[u8;32],physical:b
         "[::]:0"
     })
     .await?;
-    #[cfg(windows)]
     let socket = if physical {
         let selected = tokio::task::spawn_blocking(move || {
             super::physical::bind(&socket,hbbs.is_ipv6()).then_some(socket)

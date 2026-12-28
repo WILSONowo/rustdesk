@@ -28,9 +28,12 @@ const MAX_GAP: Duration = Duration::from_millis(1500);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Default)]
-pub(super) struct Refresh(Arc<AtomicUsize>, Arc<AtomicUsize>);
+pub(super) struct Refresh(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl Refresh {
+    pub fn media_rtt(&self) -> Option<u32> {
+        self.2.load(Ordering::Relaxed).checked_sub(1).map(|ms|ms as u32)
+    }
     // A priority control ping can bypass a full video window. Count only
     // sustained sender stalls, never an isolated large keyframe.
     fn pressure(&self, blocked: Duration, key: bool) {
@@ -272,7 +275,7 @@ async fn read(stream: &mut RecvStream) -> ResultType<Delivery> {
     }
 }
 
-pub(super) async fn receive(conn: &Connection, output: mpsc::Sender<Frame>) -> ResultType<()> {
+pub(super) async fn receive(conn: &Connection, output: mpsc::Sender<Frame>, refresh: Refresh) -> ResultType<()> {
     let mut gaps = Gaps::default();
     loop {
         // Quinn presents uni streams in stream ID order, including resets.
@@ -289,6 +292,7 @@ pub(super) async fn receive(conn: &Connection, output: mpsc::Sender<Frame>) -> R
         match timeout_at(limit, read(&mut stream)).await?? {
             Delivery::Reset(code) => gaps.skip(code, Instant::now())?,
             Delivery::Frame(frame) if gaps.accepts(&frame.0) => {
+                refresh.2.store(conn.rtt().as_millis().min(60000) as usize + 1, Ordering::Relaxed);
                 output
                     .send_timeout(frame, Duration::from_millis(120))
                     .await?;

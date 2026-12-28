@@ -872,5 +872,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rev-diagnostics-prompt-tip", "诊断数据包括应用版本、系统环境、网络状况、连接耗时、性能指标及错误类型。\n\n您可以随时在设置中关闭此功能，不影响正常使用。"),
         ("rev-diagnostics-setting-tip", "诊断数据包括应用版本、系统环境、网络状况、连接耗时、性能指标及错误类型。\n\n关闭后将停止上传并清除待发送的数据。"),
         ("Allow anonymous diagnostic uploads", "允许上传匿名诊断数据"),
+        ("Game bitrate limit unavailable", "当前编码器仅支持自动码率，请重置游戏码率上限后重试。"),
+        ("Game resolution unavailable", "游戏模式支持最高 2560 × 1440，请降低远端分辨率后重试。"),
+        ("Use physical adapters for remote sessions", "允许远控尝试物理网卡"),
+        ("session-adapter-tip", "远控信令、直连和中继可尝试 Wi-Fi 或有线网络，可能绕过代理并暴露公网地址。账号和更新沿用原网络。"),
     ].iter().cloned().collect();
 }

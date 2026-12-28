@@ -720,6 +720,7 @@ impl InvokeUiSession for FlutterHandler {
             "update_quality_status",
             &[
                 ("game", &status.game.unwrap_or_default()),
+                ("playback", &status.playback.unwrap_or_default()),
                 ("speed", &status.speed.map_or(NULL, |it| it)),
                 (
                     "fps",

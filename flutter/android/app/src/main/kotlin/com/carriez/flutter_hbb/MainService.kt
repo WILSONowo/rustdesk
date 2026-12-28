@@ -96,6 +96,22 @@ class MainService : Service() {
 
     @Keep
     fun rustGetByName(name: String): String {
+        if (name.startsWith("rev_bind:") && android.os.Build.VERSION.SDK_INT >= 23) {
+            val fd = name.substringAfter(':').toIntOrNull() ?: return ""
+            if (fd < 0) return ""
+            return runCatching {
+                val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return ""
+                val net = cm.activeNetwork ?: return ""
+                val caps = cm.getNetworkCapabilities(net) ?: return ""
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                      caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))) return ""
+                android.os.ParcelFileDescriptor.fromFd(fd).use { net.bindSocket(it.fileDescriptor) }
+                "ok"
+            }.getOrDefault("")
+        }
         return when (name) {
             "screen_size" -> {
                 JSONObject().apply {

@@ -852,5 +852,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rev-diagnostics-prompt-tip", "診斷資料包括應用程式版本、系統環境、網路狀況、連線耗時、效能指標及錯誤類型。\n\n您可以隨時在設定中關閉此功能，不影響正常使用。"),
         ("rev-diagnostics-setting-tip", "診斷資料包括應用程式版本、系統環境、網路狀況、連線耗時、效能指標及錯誤類型。\n\n關閉後會停止上傳並清除待傳送的資料。"),
         ("Allow anonymous diagnostic uploads", "允許上傳匿名診斷資料"),
+        ("Game bitrate limit unavailable", ""),
+        ("Game resolution unavailable", ""),
+        ("Use physical adapters for remote sessions", ""),
+        ("session-adapter-tip", ""),
     ].iter().cloned().collect();
 }

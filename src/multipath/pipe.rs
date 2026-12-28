@@ -45,7 +45,7 @@ pub(super) async fn serve(
                 result = async {
                     match role {
                         Role::Host if link.frame_streams => frames::send(&link.conn, upload, refresh).await,
-                        Role::Viewer if link.frame_streams => frames::receive(&link.conn, download).await,
+                        Role::Viewer if link.frame_streams => frames::receive(&link.conn, download, refresh).await,
                         Role::Host => send_frames(&mut link.tx, upload, None, None).await,
                         Role::Viewer => read_frames(&mut link.rx, Some(download), None,None).await,
                     }

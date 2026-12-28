@@ -325,5 +325,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rev-diagnostics-privacy", "Reports exclude device IDs, account information, screen content and user actions."),
         ("rev-diagnostics-prompt-tip", "Diagnostic data includes the app version, system environment, network conditions, connection times, performance metrics and error types.\n\nYou can turn this off at any time in Settings without affecting normal use."),
         ("rev-diagnostics-setting-tip", "Diagnostic data includes the app version, system environment, network conditions, connection times, performance metrics and error types.\n\nTurning this off stops uploads and clears pending reports."),
+        ("Game bitrate limit unavailable", "This encoder requires automatic bitrate. Reset the game bitrate limit and try again."),
+        ("Game resolution unavailable", "Reduce the remote resolution to 2560 × 1440 or lower and try again."),
+        ("Use physical adapters for remote sessions", "Use physical adapters for remote sessions"),
+        ("session-adapter-tip", "Signaling, direct and relay connections may try Wi-Fi or Ethernet, bypassing a tunnel and exposing your IP. Accounts and updates keep their existing routes."),
     ].iter().cloned().collect();
 }

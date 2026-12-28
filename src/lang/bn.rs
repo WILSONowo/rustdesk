@@ -315,5 +315,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rev-diagnostics-prompt-tip", ""),
         ("rev-diagnostics-setting-tip", ""),
         ("Allow anonymous diagnostic uploads", ""),
+        ("Game bitrate limit unavailable", ""),
+        ("Game resolution unavailable", ""),
+        ("Use physical adapters for remote sessions", ""),
+        ("session-adapter-tip", ""),
     ].iter().cloned().collect();
 }

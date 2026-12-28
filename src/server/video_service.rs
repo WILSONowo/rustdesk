@@ -660,7 +660,7 @@ fn get_capturer(
 fn startup_interval(normal: Duration, elapsed: Duration, ready: bool) -> Duration {
     if !ready && elapsed < Duration::from_millis(64) {
         normal.min(Duration::from_millis(10))
-    } else if !ready && elapsed < Duration::from_millis(150) {
+    } else if !ready && elapsed < Duration::from_millis(500) {
         normal.min(Duration::from_millis(16))
     } else {
         normal
@@ -909,8 +909,9 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             &sp.name(),
             &mut game,
             display_idx,
-            vs.source.is_monitor() && !record_incoming && !use_i444
-                && capture_width.max(capture_height)<=1920 && capture_width.min(capture_height)<=1080,
+            vs.source.is_monitor() && !record_incoming && !use_i444,
+            (capture_width as usize, capture_height as usize),
+            codec_format == CodecFormat::H265,
         )?;
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
@@ -981,7 +982,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         #[cfg(windows)]
         let mut standby = None;
         #[cfg(windows)]
-        if allow_probe && c.is_gdi() && !layout_changed()
+        if allow_probe && encoder_warmed_up && c.is_gdi() && !layout_changed()
             && dxgi_recovery_state.lock().unwrap().probe_due(now)
             && c.release_for_dxgi_probe()
         {
@@ -1281,7 +1282,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
             }
-            frame_controller.try_wait_next(&mut fetched_conn_ids, if game.fps==0 {300} else {16});
+            // Wake regularly for privacy and screen changes, even on a blocked consumer.
+            frame_controller.try_wait_next(&mut fetched_conn_ids, if game.fps==0 {60} else {16});
             if game.fps!=0 && wait_begin.elapsed()>=spf {break;}
             // break if all connections have received current frame
             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
@@ -1806,12 +1808,16 @@ fn check_qos(
     game: &mut GameCapture,
     display: usize,
     monitor: bool,
+    size: (usize, usize),
+    hevc: bool,
 ) -> ResultType<()> {
     use crate::gaming::protocol::Offer;
-    let backend = encoder.game_backend();
-    let enabled = monitor
-        && crate::gaming::encoder_enabled(backend,
-            backend > 2 && Config::get_option("game-hardware-trial") == "Y")
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
+    let supported = (1..=2560).contains(&long) && (1..=1440).contains(&short);
+    let native = encoder.game_backend();
+    let backend = crate::gaming::profile(native,
+        native > 2 && Config::get_option("game-hardware-trial") == "Y",encoder.is_hardware());
+    let enabled = monitor && supported
         && !game.disabled
         && Config::get_option("enable-game-stream") != "N"
         && match backend {
@@ -1833,10 +1839,9 @@ fn check_qos(
         q.update_display_data(name, *send_counter);
         *send_counter = 0;
     }
+    q.game.unavailable = if !monitor { 6 } else if !supported { 9 } else { 7 };
     q.game.offer = enabled.then_some(Offer {
-        display,
-        backend,
-        ..Default::default()
+        display, backend, hevc, large: long > 1920 || short > 1080,
     });
     if q.game.active.as_ref().is_some_and(|a| {
         !enabled
@@ -1856,6 +1861,9 @@ fn check_qos(
         if game.skip {
             a.drops = a.drops.saturating_add(1);
         }
+        if backend == crate::gaming::PACED_SOFTWARE {
+            a.control.fps = a.control.fps.min(30);
+        }
         game.fps = a.control.fps;
         *spf = Duration::from_nanos(1_000_000_000 / game.fps as u64);
         let gen = a.gen;
@@ -1865,6 +1873,10 @@ fn check_qos(
             game.gen = gen;
             game.failures = 0;
         }
+        if backend >= crate::gaming::PACED_HARDWARE {
+            // Use the negotiated codec's ordinary quality controls. Do not pretend driver hot tuning succeeded.
+            if !game.restore && *ratio == q.ratio() { return Ok(()); }
+        } else {
         if applied != 0 && rate.abs_diff(applied) * 20 < applied && applied <= a.control.cap {
             return Ok(());
         }
@@ -1903,6 +1915,7 @@ fn check_qos(
             game.skip = true;
         }
         return Ok(());
+        }
     }
     let desired = q.ratio();
     let switch = !q.in_vbr_state() && !q.latest_quality().is_custom();
@@ -2020,7 +2033,8 @@ mod tests {
         assert_eq!(startup_interval(ms(66), ms(64), false), ms(16));
         assert_eq!(startup_interval(ms(8), ms(10), false), ms(8));
         assert_eq!(startup_interval(ms(66), ms(10), true), ms(66));
-        assert_eq!(startup_interval(ms(66), ms(150), false), ms(66));
+        assert_eq!(startup_interval(ms(66), ms(300), false), ms(16));
+        assert_eq!(startup_interval(ms(66), ms(500), false), ms(66));
     }
 
     #[test]

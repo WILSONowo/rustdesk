@@ -210,7 +210,7 @@ impl Route {
         let role = self.role;
         let task = tokio::spawn(async move {
             let result = match role {
-                Role::Viewer => super::frames::receive(&conn, video).await,
+                Role::Viewer => super::frames::receive(&conn, video, requested).await,
                 Role::Host => super::frames::send(&conn, frames, requested).await,
             };
             if let Err(err) = result {
@@ -712,6 +712,11 @@ impl Route {
                 let _ = tokio::time::timeout_at(at, tx.reserve()).await;
             }
         }
+    }
+
+    pub fn media_rtt(&self) -> Option<u32> {
+        if !self.active { return None; }
+        self.running.as_ref()?.refresh.media_rtt()
     }
 
     pub fn video_delay(&self, rtt_ms: u32) -> u32 {

@@ -17,6 +17,25 @@ class _FakeFFI implements FFI {
 }
 
 void main() {
+  test('separate media and control delay and clear old route metrics', () {
+    final ffi = _FakeFFI();
+    final model = QualityMonitorModel(WeakReference(ffi));
+    model.updateQualityStatus({
+      'playback': '97|0|12',
+      'delay': '41',
+      'game': '30 FPS · SW',
+    });
+    expect(model.data.mediaRtt, '97 ms');
+    expect(model.data.decodeQueue, '0 / 12 ms');
+    expect(model.data.delay, '41');
+    expect(model.data.game, '30 FPS · SW');
+    model.updateQualityStatus({'playback': '-|-|-', 'game': 'standard'});
+    expect(model.data.delay, '41');
+    expect(model.data.mediaRtt, isNull);
+    expect(model.data.decodeQueue, isNull);
+    expect(model.data.game, isNull);
+  });
+
   test('the quality monitor names the WebRTC transport only on web', () {
     final ffi = _FakeFFI();
     ffi.ffiModel.cachedPeerData.streamType = 'WebRTC';

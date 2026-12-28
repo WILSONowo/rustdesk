@@ -632,12 +632,12 @@ class _GeneralState extends State<_General> {
           kOptionAllowAdaptiveVideo,
           trailing: const InfoTooltipIcon(tipKey: 'adaptive-video-tip'),
         ),
-      if (isWindows)
+      if (isWindows || isLinux)
         _OptionCheckBox(
           context,
-          'Allow direct connections on physical adapters',
+          'Use physical adapters for remote sessions',
           'enable-physical-direct',
-          trailing: const InfoTooltipIcon(tipKey: 'physical-direct-tip'),
+          trailing: const InfoTooltipIcon(tipKey: 'session-adapter-tip'),
         ),
       if (!isWeb && !incomingOnly) ...[
         _OptionCheckBox(

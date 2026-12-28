@@ -204,12 +204,17 @@ mod tests {
     }
 }
 
-// Only validated paths are enabled without an explicit local device opt-in.
-// A remote profile request cannot opt a host into a trial encoder.
+// Pacing is portable. Encoder-specific bitrate changes remain separately gated.
 pub fn host_enabled() -> bool {
-    cfg!(windows) ||
-        (cfg!(any(target_os = "linux", target_os = "android"))
-            && hbb_common::config::Config::get_option("game-hardware-trial") == "Y")
+    cfg!(any(windows, target_os = "linux", target_os = "android"))
+}
+
+pub const PACED_HARDWARE: u32 = 9;
+pub const PACED_SOFTWARE: u32 = 10;
+
+pub fn profile(backend:u32, trial:bool, hardware:bool) -> u32 {
+    if encoder_enabled(backend,trial) { backend }
+    else if hardware { PACED_HARDWARE } else { PACED_SOFTWARE }
 }
 
 pub fn encoder_enabled(backend: u32, trial: bool) -> bool {

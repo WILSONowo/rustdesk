@@ -130,43 +130,54 @@ impl Path {
             }
         }
         for addr in targets {
-            let Ok(socket) = UdpSocket::bind(if addr.is_ipv4() {
-                "0.0.0.0:0"
-            } else {
-                "[::]:0"
-            })
-            .await
-            else {
-                continue;
-            };
-            let mut reply = [0; 128];
-            for delay in [240, 380] {
-                if socket.send_to(&hello, addr).await.is_err() {
-                    break;
-                }
-                let Ok(Ok(cookie)) = timeout(
-                    Duration::from_millis(delay),
-                    receive(&socket, addr, wire::COOKIE, &digest, &mut reply),
-                )
+            // Only repeat cookie probes. Never sign a JOIN on two different paths.
+            for physical in [true,false] {
+                if physical && !super::physical::allowed() {continue}
+                let Ok(socket) = UdpSocket::bind(if addr.is_ipv4() {
+                    "0.0.0.0:0"
+                } else {
+                    "[::]:0"
+                })
                 .await
                 else {
                     continue;
                 };
-                hello[wire::COOKIE_OFFSET..wire::SIG_OFFSET].copy_from_slice(cookie);
-                let proof = sign::sign_detached(&hello[..wire::SIG_OFFSET], &self.id.1);
-                hello[wire::SIG_OFFSET..].copy_from_slice(&proof.to_bytes());
-                for wait in [180, 230, 310, 440, 650, 850] {
-                    socket.send_to(&hello, addr).await?;
-                    if let Ok(Ok(_)) = timeout(
-                        Duration::from_millis(wait),
-                        receive(&socket, addr, wire::READY, &digest, &mut reply),
+                let socket = if physical {
+                    let Ok(Some(s)) = hbb_common::tokio::task::spawn_blocking(move ||
+                        super::physical::bind(&socket,addr.is_ipv6()).then_some(socket)).await else {continue};
+                    if !super::physical::allowed() {continue}
+                    s
+                } else { socket };
+                let mut reply = [0; 128];
+                for &delay in if physical { &[140u64][..] } else { &[240,380][..] } {
+                    if socket.send_to(&hello, addr).await.is_err() {
+                        break;
+                    }
+                    let Ok(Ok(cookie)) = timeout(
+                        Duration::from_millis(delay),
+                        receive(&socket, addr, wire::COOKIE, &digest, &mut reply),
                     )
                     .await
-                    {
-                        return Ok((socket, addr));
+                    else {
+                        continue;
+                    };
+                    if physical && !super::physical::allowed(){break}
+                    hello[wire::COOKIE_OFFSET..wire::SIG_OFFSET].copy_from_slice(cookie);
+                    let proof = sign::sign_detached(&hello[..wire::SIG_OFFSET], &self.id.1);
+                    hello[wire::SIG_OFFSET..].copy_from_slice(&proof.to_bytes());
+                    for wait in [180, 230, 310, 440, 650, 850] {
+                        socket.send_to(&hello, addr).await?;
+                        if let Ok(Ok(_)) = timeout(
+                            Duration::from_millis(wait),
+                            receive(&socket, addr, wire::READY, &digest, &mut reply),
+                        )
+                        .await
+                        {
+                            return Ok((socket, addr));
+                        }
                     }
+                    bail!("QUIC relay partner unavailable");
                 }
-                bail!("QUIC relay partner unavailable");
             }
         }
         Err(anyhow!("QUIC relay unreachable"))

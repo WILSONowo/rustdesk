@@ -374,9 +374,19 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         d = self.receiver.recv() => {
-                            if let Some(d) = d {
-                                if !self.handle_msg_from_ui(d, &mut peer).await {
-                                    break;
+                            if let Some(mut d) = d {
+                                // Collapse only adjacent absolute moves already waiting in this session.
+                                let mut barrier = None;
+                                if self.is_connected && pointer_move(&d) {
+                                    for _ in 0..15 {
+                                        let Ok(next) = self.receiver.try_recv() else { break };
+                                        if !pointer_move(&next) { barrier = Some(next); break; }
+                                        d = next;
+                                    }
+                                }
+                                if !self.handle_msg_from_ui(d, &mut peer).await { break; }
+                                if let Some(next) = barrier {
+                                    if !self.handle_msg_from_ui(next, &mut peer).await { break; }
                                 }
                             }
                         }
@@ -490,6 +500,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.video_threads.iter().for_each(|(_, v)| {
                                 *v.frame_count.write().unwrap() = 0;
                             });
+                            let (mut wait, mut cost) = (None, None);
+                            for thread in self.video_threads.values_mut() {
+                                let (q, d) = thread.latency.take();
+                                thread.recent_wait = q.unwrap_or_default();
+                                wait = wait.max(q);
+                                cost = cost.max(d);
+                            }
+                            let media_rtt = media.media_rtt();
+                            crate::diagnostics::playback_cost(wait,cost,media_rtt);
                             crate::diagnostics::video(
                                 fps.values().copied().max().unwrap_or_default().max(0) as u32,
                                 bytes_per_second,
@@ -511,6 +530,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
+                                playback: Some(format!("{}|{}|{}", media_rtt.map_or("-".into(), |n|n.to_string()),
+                                    wait.map_or("-".into(), |n|n.to_string()), cost.map_or("-".into(), |n|n.to_string()))),
                                 fps,
                                 chroma,
                                 codec_format,
@@ -1730,7 +1751,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             // Two consecutive samples with >100ms of queued work. A brief
             // burst must not permanently depress the normal desktop target.
-            if let Some(cap) = ctl.queue_cap(len, last_auto_fps) {
+            if let Some(cap) = ctl.queue_cap(if thread.recent_wait >= 65 {len.max(last_auto_fps/10+3)} else {len}, last_auto_fps) {
                 pressure_cap = pressure_cap.min(cap);
                 ctl.idle_counter = 0;
                 return Some(false);
@@ -1860,11 +1881,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if Self::contains_key_frame(&vf) {
             thread
                 .video_sender
-                .send(MediaData::VideoFrame(Box::new(vf)))
+                .send(MediaData::VideoFrame(Box::new(vf), std::time::Instant::now()))
                 .ok();
         } else {
             let video_queue = thread.video_queue.read().unwrap();
-            if video_queue.force_push(vf).is_some() {
+            if video_queue.force_push((vf, std::time::Instant::now())).is_some() {
                 drop(video_queue);
                 let mut s=thread.stats.lock().unwrap();s.overflow=s.overflow.saturating_add(1);drop(s);
                 self.handler.refresh_video(display as _);
@@ -3095,7 +3116,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let frame_count = Arc::new(RwLock::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
         let stats = Arc::new(std::sync::Mutex::new(crate::gaming::Receive::default()));
+        let latency = Arc::new(PlaybackCost::default());
         let video_thread = VideoThread {
+            latency: latency.clone(), recent_wait: 0,
             stats: stats.clone(),
             video_queue: video_queue.clone(),
             video_sender,
@@ -3111,6 +3134,7 @@ impl<T: InvokeUiSession> Remote<T> {
             display,
             video_receiver,
             video_queue,
+            latency,
             decode_fps,
             self.chroma.clone(),
             discard_queue,
@@ -3398,6 +3422,20 @@ impl FpsControl {
 }
 
 #[test]
+fn mp64_cost_window_and_input_barriers() {
+    let c=PlaybackCost::default();
+    assert_eq!(c.take(),(None,None));
+    for v in [80,1,3] { c.record(Duration::from_millis(v),Duration::from_millis(4)); }
+    assert_eq!(c.take(),(Some(80),Some(4)));
+    assert_eq!(c.take(),(None,None));
+    for mask in [0,1,2,3,4,8,16] {
+        let mut m=Message::new();
+        m.set_mouse_event(base::message_proto::MouseEvent{mask,..Default::default()});
+        assert_eq!(pointer_move(&Data::Message(m)),mask==0);
+    }
+}
+
+#[test]
 fn mp63_desktop_backpressure_recovers() {
     let mut f = FpsControl::default();
     assert_eq!(f.queue_cap(9,60),None);
@@ -3408,9 +3446,34 @@ fn mp63_desktop_backpressure_recovers() {
     for _ in 0..20 { assert_eq!(f.queue_cap(15,5),None); }
 }
 
+#[derive(Default)]
+pub(super) struct PlaybackCost {
+    queue: std::sync::atomic::AtomicU32,
+    decode: std::sync::atomic::AtomicU32,
+}
+
+impl PlaybackCost {
+    pub(super) fn record(&self, queue: std::time::Duration, decode: std::time::Duration) {
+        for (slot, value) in [(&self.queue,queue),(&self.decode,decode)] {
+            slot.fetch_max(value.as_millis().min(60_000) as u32 + 1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn take(&self) -> (Option<u32>,Option<u32>) {
+        let read = |s: &std::sync::atomic::AtomicU32| s.swap(0,std::sync::atomic::Ordering::Relaxed).checked_sub(1);
+        (read(&self.queue),read(&self.decode))
+    }
+}
+
+fn pointer_move(data: &Data) -> bool {
+    matches!(data, Data::Message(m) if matches!(m.union.as_ref(),
+        Some(message::Union::MouseEvent(e)) if e.mask == 0 && e.modifiers.is_empty()))
+}
+
 struct VideoThread {
+    latency: Arc<PlaybackCost>,
+    recent_wait: u32,
     stats: Arc<std::sync::Mutex<crate::gaming::Receive>>,
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<RwLock<ArrayQueue<(VideoFrame, std::time::Instant)>>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
@@ -3500,6 +3563,7 @@ mod tests {
         remote.video_threads.insert(
             0,
             VideoThread {
+                latency: Default::default(), recent_wait: 0,
                 stats: Default::default(),
                 video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
                 video_sender,

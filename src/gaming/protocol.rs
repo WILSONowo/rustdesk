@@ -52,6 +52,7 @@ pub struct Offer {
 #[derive(Default)]
 pub struct Host {
     pub offer: Option<Offer>,
+    pub unavailable: u32,
     pub active: Option<Active>,
     pub reason: u32,
 }
@@ -180,8 +181,16 @@ impl Active {
         GameStatus {
             seq: self.request,
             generation: self.gen,
-            reason: self.control.reason,
-            fps: self.control.fps,
+            reason: match self.backend {
+                super::PACED_HARDWARE => 8,
+                super::PACED_SOFTWARE => 9,
+                _ => self.control.reason,
+            },
+            fps: if self.backend == super::PACED_SOFTWARE {
+                self.control.fps.min(30)
+            } else {
+                self.control.fps
+            },
             budget: self.control.rate,
             applied: self.applied,
             ttl_ms: 3000,
@@ -241,11 +250,16 @@ impl Guard {
                 reply.seq = r.seq;
                 reply.reason = 6;
                 if allowed && host.active.is_none() {
-                    reply.reason = 7;
+                    reply.reason = match host.unavailable { 6 => 6, 9 => 9, _ => 7 };
                     if let Some(o) = host
                         .offer
                         .filter(|o| o.display == display && o.backend != 0)
                     {
+                        // A pacing-only path cannot enforce an explicit user bitrate limit.
+                        if o.backend >= super::PACED_HARDWARE && r.cap != 0 {
+                            reply.reason = 4;
+                            return Some(wrap(Union::Status(reply)));
+                        }
                         tx.reset();
                         let a = Active {
                             backend: o.backend,
@@ -329,6 +343,8 @@ pub struct Viewer {
     waiting: Option<Instant>,
     last: Option<Instant>,
     window: Option<Instant>,
+    resume_after: Option<Instant>,
+    resumes: u8,
 }
 impl Viewer {
     // Retry only a completed rejection. Never restart an active or pending request.
@@ -366,7 +382,20 @@ impl Viewer {
             return None;
         }
         if s.generation == 0 {
-            self.label = format!("off-{}", s.reason);
+            // A display refresh tears down the capture service, including its grant.
+            // Ask again with a new sequence only while the same preference is selected.
+            // Never resume frames under the old grant or bypass a host rejection.
+            self.resume_after = None;
+            self.last = None;
+            if s.reason == 6 && self.resumes < 2 {
+                self.resumes += 1;
+                self.resume_after = Some(Instant::now() + std::time::Duration::from_millis(
+                    1200 * u64::from(self.resumes),
+                ));
+                self.label = "pending".into();
+            } else {
+                self.label = format!("off-{}", s.reason);
+            }
             self.gen = 0;
             self.waiting = None;
             return None;
@@ -386,7 +415,11 @@ impl Viewer {
         self.gen = s.generation;
         self.waiting = None;
         self.last = Some(Instant::now());
-        self.label = format!("{} FPS · {} kbps", s.fps, s.budget);
+        self.label = match s.reason {
+            8 => format!("{} FPS · HW", s.fps),
+            9 => format!("{} FPS · SW", s.fps),
+            _ => format!("{} FPS · {} kbps", s.fps, s.budget),
+        };
         None
     }
     pub fn tick(
@@ -402,7 +435,13 @@ impl Viewer {
             };
             return None;
         }
-        if want != self.selected {
+        let changed = want != self.selected;
+        if changed {
+            self.resumes = 0;
+            self.resume_after = None;
+        }
+        if changed || (want.is_some() && self.resume_after.is_some_and(|at| Instant::now() >= at)) {
+            self.resume_after = None;
             self.selected = want;
             if let Some((display, cap)) = want {
                 self.seq = self.seq.checked_add(1)?;
@@ -468,6 +507,26 @@ mod tests {
         m.game_stream().clone()
     }
     #[test]
+    fn mp64_paced_paths_keep_user_limit_and_reason() {
+        for (hw, suffix) in [(true, "HW"), (false, "SW")] {
+            let mut h=Host::default();
+            let mut g=Guard::default();
+            let mut v=Viewer::default();
+            v.capable=true;
+            let tx=Tx::default();
+            h.offer=Some(Offer{ backend:crate::gaming::profile(0,false,hw),large:true,..Default::default() });
+            let r=get(v.tick(Some((0,4000)),None).unwrap());
+            v.status(get(g.handle(&mut h,true,1,0,&tx,r).unwrap()));
+            assert_eq!(v.label,"off-4");
+            assert!(h.active.is_none());
+            let r=get(v.tick(Some((0,0)),None).unwrap());
+            v.status(get(g.handle(&mut h,true,1,0,&tx,r).unwrap()));
+            assert!(v.label.ends_with(suffix));
+            assert!(h.active.is_some());
+        }
+    }
+
+    #[test]
     fn mp62_scope_and_timeout() {
         let mut v = Viewer::default();
         let mut g = Guard::default();
@@ -511,6 +570,45 @@ mod tests {
         assert_eq!(v.label,"pending");
         assert!(v.tick(None,None).is_some());
         assert!(v.label.is_empty());
+    }
+
+    #[test]
+    fn mp64_refresh_rechecks_permission_without_replaying_a_grant() {
+        let mut v = Viewer { capable: true, ..Default::default() };
+        let want = Some((0, 0));
+        let mut guard = Guard::default();
+        let mut host = Host::default();
+        host.offer = Some(Offer { backend: crate::gaming::PACED_SOFTWARE, ..Default::default() });
+        let request = get(v.tick(want, None).unwrap());
+        let granted = get(guard.handle(&mut host, true, 1, 0, &Tx::default(), request).unwrap());
+        v.status(granted.clone());
+        assert!(v.gen > 0);
+        assert!(v.label.ends_with(" FPS · SW"));
+        host.invalidate();
+        for n in 0..=2 {
+            let lost = GameStatus { seq: v.seq, reason: 6, ..Default::default() };
+            v.status(get(wrap(Union::Status(lost))));
+            assert_eq!(v.gen, 0);
+            assert!(v.tick(want, None).is_none());
+            if n == 2 { break; }
+            assert!(v.resume_after.is_some());
+            v.resume_after = Some(Instant::now());
+            let request = get(v.tick(want, None).unwrap());
+            v.status(granted.clone());
+            assert_eq!(v.gen, 0);
+            guard.requests = Limit::default();
+            let denied = guard.handle(&mut host, false, 1, 0, &Tx::default(), request).unwrap();
+            v.status(get(denied));
+            assert!(host.active.is_none());
+        }
+        assert!(v.resume_after.is_none());
+        assert_eq!(v.label, "off-6");
+        v.retry();
+        assert!(v.tick(want, None).is_some());
+        v.status(get(wrap(Union::Status(GameStatus { seq: v.seq, reason: 6, ..Default::default() }))));
+        assert!(v.tick(None, None).is_some());
+        assert!(v.resume_after.is_none());
+        assert!(v.tick(None, None).is_none());
     }
 
     #[test]

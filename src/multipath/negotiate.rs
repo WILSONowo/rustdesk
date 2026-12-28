@@ -413,7 +413,7 @@ mod tests {
         };
         assert!(viewer.frame_streams && host.frame_streams);
         let (tx, mut rx) = mpsc::channel(4);
-        let read = frames::receive(&viewer.conn, tx);
+        let read = frames::receive(&viewer.conn, tx, Default::default());
         let send = async {
             let mut old = host.conn.open_uni().await.unwrap();
             old.write_all(&1024_u32.to_be_bytes()).await.unwrap();

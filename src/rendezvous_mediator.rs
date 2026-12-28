@@ -416,6 +416,8 @@ impl RendezvousMediator {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start udp: {host}");
         let (mut socket, mut addr) = new_udp_for(&host, CONNECT_TIMEOUT).await?;
+        let mut ordinary = crate::multipath::physical::registration(&host, &addr).await
+            .map(|selected| std::mem::replace(&mut socket, selected));
         let mut rz = Self {
             addr: addr.clone(),
             host: host.clone(),
@@ -493,6 +495,11 @@ impl RendezvousMediator {
                         continue;
                     }
                     let now = Some(Instant::now());
+                    if !crate::multipath::physical::allowed() && ordinary.is_some() {
+                        if let Some(original) = ordinary.take() { socket = original; }
+                        last_register_resp = None;
+                        last_register_sent = None;
+                    }
                     let expired = last_register_resp.map(|x| x.elapsed().as_millis() as i64 >= REG_INTERVAL).unwrap_or(true);
                     let timeout = last_register_sent.map(|x| x.elapsed().as_millis() as i64 >= reg_timeout).unwrap_or(false);
                     // temporarily disable exponential backoff for android before we add wakeup trigger to force connect in android
@@ -504,6 +511,7 @@ impl RendezvousMediator {
                     }
                     if timeout || (last_register_sent.is_none() && expired) {
                         if timeout {
+                            if let Some(original) = ordinary.take() { socket = original; }
                             fails += 1;
                             if fails >= MAX_FAILS2 {
                                 Config::update_latency(&host, -1);
@@ -523,7 +531,11 @@ impl RendezvousMediator {
                                 old_latency = 0;
                             }
                         }
-                        rz.register_peer(Sink::Framed(&mut socket, &addr)).await?;
+                        if let Err(e) = rz.register_peer(Sink::Framed(&mut socket, &addr)).await {
+                            let Some(original) = ordinary.take() else {return Err(e)};
+                            socket = original;
+                            rz.register_peer(Sink::Framed(&mut socket, &addr)).await?;
+                        }
                         last_register_sent = now;
                     }
                 }
@@ -637,7 +649,7 @@ impl RendezvousMediator {
     pub async fn start_tcp(server: ServerPtr, host: String) -> ResultType<()> {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));
-        let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
+        let mut conn = crate::multipath::physical::signal(&host, CONNECT_TIMEOUT).await?;
         let key = crate::get_key(true).await;
         crate::secure_tcp(&mut conn, &key).await?;
         let mut rz = Self {
@@ -759,7 +771,7 @@ impl RendezvousMediator {
             secure,
         );
 
-        let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+        let mut socket = crate::multipath::physical::signal(&self.host, CONNECT_TIMEOUT).await?;
         // A relay response carrying an answer carries this machine's ICE candidates with it, so
         // that half goes out only on an encrypted channel. A server that does not complete the
         // exchange loses the answer, not the relay: the response goes without it, on a fresh
@@ -771,7 +783,7 @@ impl RendezvousMediator {
             if let Err(err) = crate::secure_tcp_required(&mut socket, &key).await {
                 log::warn!("relaying without the WebRTC answer, it cannot be encrypted: {err}");
                 webrtc_sdp_answer = String::new();
-                socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+                socket = crate::multipath::physical::signal(&self.host, CONNECT_TIMEOUT).await?;
             }
         }
 
@@ -884,7 +896,7 @@ impl RendezvousMediator {
             );
             bail!("no place among the punches in flight");
         };
-        let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+        let mut socket = crate::multipath::physical::signal(&self.host, CONNECT_TIMEOUT).await?;
         let local_addr = socket.local_addr();
         // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
         let local_addr: SocketAddr =
@@ -1224,7 +1236,7 @@ impl RendezvousMediator {
             // is made — the controller keeps its request socket for trickled ICE.
             let mut msg_out = Message::new();
             msg_out.set_punch_hole_sent(msg_punch);
-            let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+            let mut socket = crate::multipath::physical::signal(&self.host, CONNECT_TIMEOUT).await?;
             // The answer goes out only on a channel that is actually encrypted; otherwise this
             // WebRTC attempt is abandoned and the controller falls back to its other transports.
             crate::secure_tcp_required(&mut socket, &crate::get_key(true).await).await?;
@@ -1233,7 +1245,7 @@ impl RendezvousMediator {
         }
         log::debug!("Punch tcp hole to {:?}", peer_addr);
         let mut socket = {
-            let socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+            let socket = crate::multipath::physical::signal(&self.host, CONNECT_TIMEOUT).await?;
             let local_addr = socket.local_addr();
             // key important here for punch hole to tell my gateway incoming peer is safe.
             // Awaited rather than spawned so the mapping exists before `PunchHoleSent` goes out;
