@@ -27,7 +27,7 @@ pub(crate) fn eligible(addr: SocketAddr) -> bool {
     addr.is_ipv6() && !addr.ip().is_loopback() && addr.port() >= 1024 && probe::routable(addr.ip())
 }
 
-pub(super) fn allowed(server: &str, key: &str) -> bool {
+pub(crate) fn allowed(server: &str, key: &str) -> bool {
     !server.is_empty()
         && !key.is_empty()
         && !config::use_ws()

@@ -839,12 +839,36 @@ impl Client {
         // the outer select_ok closes its pc instead of leaking it in SESSIONS. Disarmed via
         // into_inner() once the stream is adopted into a connection attempt.
         let mut webrtc_offerer = webrtc_offerer.map(OffererGuard::new);
+        // Only the preferred request can own a v6 socket. Dropping the race
+        // also cancels its outstanding observation, including on early errors.
+        let mut v6_jobs = tokio::task::JoinSet::new();
+        let switch_code = interface.get_switch_code();
+        let mut quic_jobs = tokio::task::JoinSet::new();
+        // Overlap the bounded, signed observations with the first signal dial.
+        // A fallback server must never receive a proof from a different observer.
+        let observer_server = rendezvous_server.clone();
+        let observation_start = Instant::now();
+        if stop_udp_tx.is_some() && !interface.is_force_relay()
+            && conn_type == ConnType::DEFAULT_CONN && switch_code.is_empty()
+            && webrtc_offerer.is_none() && crate::get_ipv6_punch_enabled()
+        {
+            if ipv6.is_none() {
+                v6_jobs.spawn(crate::multipath::initial_v6::discover(
+                    rendezvous_server.clone(), key.clone(),
+                ));
+            }
+            quic_jobs.spawn(crate::multipath::first_quic::offer(
+                rendezvous_server.clone(), key.clone(), peer.clone(),
+            ));
+        }
         let mut start = Instant::now();
         let mut socket = crate::multipath::physical::signal(&rendezvous_server, CONNECT_TIMEOUT).await;
         debug_assert!(!servers.contains(&rendezvous_server));
         let rtt = start.elapsed();
         log::debug!("TCP connection establishment time used: {:?}", rtt);
         if socket.is_err() && !servers.is_empty() {
+            v6_jobs.abort_all();
+            quic_jobs.abort_all();
             log::info!("try the other servers: {:?}", servers);
             for server in servers {
                 let server = check_port(server, RENDEZVOUS_PORT);
@@ -865,24 +889,6 @@ impl Client {
         let mut relay_server = "".to_owned();
         let mut peer_addr = Config::get_any_listen_addr(true);
         let mut peer_nat_type = NatType::UNKNOWN_NAT;
-        // Only the preferred request can own a v6 socket. Dropping the race
-        // also cancels its outstanding observation, including on early errors.
-        let mut v6_jobs = tokio::task::JoinSet::new();
-        let switch_code = interface.get_switch_code();
-        let mut quic_jobs = tokio::task::JoinSet::new();
-        if stop_udp_tx.is_some() && !interface.is_force_relay()
-            && conn_type == ConnType::DEFAULT_CONN && switch_code.is_empty()
-            && webrtc_offerer.is_none() && crate::get_ipv6_punch_enabled()
-        {
-            if ipv6.is_none() {
-                v6_jobs.spawn(crate::multipath::initial_v6::discover(
-                    rendezvous_server.clone(), key.clone(),
-                ));
-            }
-            quic_jobs.spawn(crate::multipath::first_quic::offer(
-                rendezvous_server.clone(), key.clone(), peer.clone(),
-            ));
-        }
         let my_nat_type = crate::get_nat_type(100).await;
         let mut is_local = false;
         let mut feedback = 0;
@@ -968,15 +974,20 @@ impl Client {
             _ => Bytes::new(),
         };
         let mut observed_v6 = false;
+        let usable_observation = || {
+            fresh_observation(&observer_server, &rendezvous_server, observation_start.elapsed())
+                && !interface.is_force_relay()
+                && crate::multipath::initial_v6::allowed(&rendezvous_server, &key)
+        };
         if let Some(Ok(Some((s, address)))) = v6_jobs.join_next().await {
-            if !interface.is_force_relay() && crate::get_ipv6_punch_enabled() {
+            if usable_observation() {
                 ipv6 = (Some(s), Some(address));
                 observed_v6 = true;
                 log::info!("MP4.1: offering signed IPv6 on first connection");
             }
         }
         let quic = quic_jobs.join_next().await.and_then(Result::ok).flatten()
-            .filter(|_| !interface.is_force_relay() && crate::get_ipv6_punch_enabled());
+            .filter(|_| usable_observation());
         crate::diagnostics::observed(udp_nat_port > 0, ipv6.1.is_some(), quic.is_some());
         let mut quic_attempt = None;
         let webrtc_sdp_offer = webrtc_offerer
@@ -4115,11 +4126,17 @@ pub enum MediaData {
 
 pub type MediaSender = mpsc::Sender<MediaData>;
 
-/// Start video thread.
-///
-/// # Arguments
-///
-/// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
+fn fresh_observation(source: &str, selected: &str, age: Duration) -> bool {
+    source == selected && age < Duration::from_secs(3)
+}
+
+#[test]
+fn mp65_never_reuse_an_observation_after_server_change_or_slow_dial() {
+    assert!(fresh_observation("a", "a", Duration::from_millis(520)));
+    assert!(!fresh_observation("a", "b", Duration::ZERO));
+    assert!(!fresh_observation("a", "a", Duration::from_secs(3)));
+}
+
 // Decode the full reference chain, but avoid submitting superseded surfaces.
 // Keep a bounded presentation interval and always submit refresh/key frames.
 fn superseded(depth: usize, protected: bool, since: Option<Duration>) -> bool {
@@ -4155,6 +4172,11 @@ fn mp63_preserve_refresh_and_bound_catchup() {
     }
 }
 
+/// Start video thread.
+///
+/// # Arguments
+///
+/// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
 pub fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
