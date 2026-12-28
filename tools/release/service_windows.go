@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -170,29 +169,16 @@ func setService(m *mgr.Mgr, name string, want Service) error {
 	return nil
 }
 
-// Only invoke the verified new executable. Status 16 means a confirmed ID,
-// 17 is a live local server still waiting for its rendezvous server.
-func checkReady(exe string, requireOnline bool) error {
-	deadline := time.Now().Add(45 * time.Second)
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		cmd := exec.CommandContext(ctx, exe, "--rev-ready")
-		cmd.Dir = filepath.Dir(exe)
-		cmd.SysProcAttr = hidden()
-		err := cmd.Run()
-		cancel()
-		if err != nil && cmd.ProcessState == nil {
-			return fmt.Errorf("程序无法启动: %w", err)
-		}
-		switch cmd.ProcessState.ExitCode() {
-		case 16:
-			return nil
-		case 17:
-			if !requireOnline {
-				return nil
-			}
-		}
-		time.Sleep(time.Second)
+// Only probe a verified installed tree, never an executable supplied via an argument.
+func probe(exe string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--rev-ready")
+	cmd.Dir = filepath.Dir(exe)
+	cmd.SysProcAttr = hidden()
+	_ = cmd.Run()
+	if cmd.ProcessState == nil {
+		return 18
 	}
-	return errors.New("新版服务或 ID 服务器未就绪")
+	return cmd.ProcessState.ExitCode()
 }

@@ -32,7 +32,12 @@ func message(body string, style uint32) int32 {
 }
 func interactive() bool { return !*apply && !*dryRun && !*verify }
 
-func main() {
+var health string
+
+var installEntry = setupEntry
+
+func main() { installEntry() }
+func setupEntry() {
 	flag.Parse()
 	if err := run(); err != nil {
 		if interactive() {
@@ -162,6 +167,24 @@ func run() error {
 				return err
 			}
 			defer windows.CloseHandle(lock)
+			if committed && last.Original == "" {
+				current, e := serviceInfo(m, product, filepath.Join(last.Target, executable))
+				if e != nil {
+					return e
+				}
+				prior := last.Resume
+				if e = snapshotResume(&last, current, true); e != nil {
+					return e
+				}
+				if prior != nil && pendingDesktop(dir, last.ID) {
+					for _, d := range prior.Desktops {
+						last.Resume.Desktops = mergeDesktop(last.Resume.Desktops, d)
+					}
+				}
+				if !last.Before.Installed {
+					last.Resume.Desktops = nil
+				}
+			}
 			if err := recoverInstall(dir, m, &last); err != nil {
 				return err
 			}
@@ -210,6 +233,10 @@ func run() error {
 		return err
 	}
 	want := desired(&j, existing)
+	if err = snapshotResume(&j, want, existing); err != nil {
+		return err
+	}
+	want = j.Resume.Wanted
 	if interactive() {
 		note := "仅安装或更新 RustDeskRev，保留现有 Rev 配置。"
 		if j.Original != "" {
@@ -250,6 +277,16 @@ func run() error {
 	if err := prepareLinks(&j, existing, want, dir); err != nil {
 		return err
 	}
+	// Do not overwrite a concurrent service policy change while the user was confirming.
+	if current, e := serviceInfo(m, product, filepath.Join(j.Target, executable)); e != nil || current != j.Before {
+		return errors.New("服务状态已变化，请重试")
+	}
+	if err = snapshotResume(&j, desired(&j, existing), existing); err != nil {
+		return err
+	}
+	if want != j.Resume.Wanted {
+		return errors.New("服务设置已变化，请重试")
+	}
 	// Save the intent before the first service change. Profiles are staged
 	// only after shutdown, then we persist the complete plan before any rename.
 	if err = saveRecord(dir, j.ID+".json", &j); err != nil {
@@ -270,9 +307,14 @@ func run() error {
 	if err := archiveOldLinks(dir, &j); err != nil {
 		fmt.Fprintln(os.Stderr, "历史快捷方式未全部归档，请保留恢复记录", err)
 	}
-	text := "安装完成。请从开始菜单打开 RustDeskRev。"
-	if want.Running && !*offline && j.Original != "" {
-		text += "\n设备已就绪。"
+	text := "安装完成。"
+	if health == readyOnline {
+		text += "服务已注册。"
+	} else if health == readyWaiting {
+		text += "服务正在等待注册，网络恢复后会继续连接。"
+	}
+	if !restoreUI(dir, &j) {
+		text += "部分窗口未恢复，请从开始菜单打开。"
 	}
 	return success(text)
 }
@@ -316,13 +358,10 @@ func install(dir string, m *mgr.Mgr, j *Journal, values []RegistryValue, want Se
 	if err := writeRegistry(values); err != nil {
 		return err
 	}
-	if err := setService(m, product, want); err != nil {
+	var err error
+	health, err = restoreBackground(dir, m, j, want, j.Original != "" && !*offline)
+	if err != nil {
 		return err
-	}
-	if want.Running {
-		if err := checkReady(want.Image, j.Original != "" && !*offline); err != nil {
-			return err
-		}
 	}
 	if j.Original != "" {
 		if err := verifyLegacy(dir, j); err != nil {
@@ -364,7 +403,11 @@ func recoverInstall(dir string, m *mgr.Mgr, j *Journal) error {
 	if err := j.validateRestore(); err != nil {
 		return err
 	}
-	if err := setService(m, product, j.Before); err != nil {
+	before := j.Before
+	if j.Resume != nil && j.Original == "" && before.Installed {
+		before = j.Resume.Wanted
+	}
+	if _, err := restoreBackground(dir, m, j, before, false); err != nil {
 		return err
 	}
 	if err := restoreLegacy(m, j); err != nil {
@@ -380,6 +423,7 @@ func recoverInstall(dir string, m *mgr.Mgr, j *Journal) error {
 			return e
 		}
 	}
+	restoreUI(dir, j)
 	return finishRecovery(dir, j)
 }
 

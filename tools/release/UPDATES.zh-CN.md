@@ -35,3 +35,9 @@ cargo test --locked --release --lib --features flutter,hwcodec,vram verify_relea
 - 已有快捷方式沿用原文件。安装器将新建、停用和回滚时移出的链接存放在系统 Program Files 下的 RustDeskRev Recovery 目录中，按 links-安装事务编号分组。公共快捷方式需要与恢复目录在同一卷，无法安全移动时停止操作。安装目录可在另一块盘上，程序临时目录和回滚目录位于安装目录父级下的 .RustDeskRev-Recovery。
 - 升级成功后，只归档已完成记录中可验证的旧链接。安装账户、安装目录、正式链接位置、24 位小写十六进制编号、目标、参数和原摘要均需吻合。已手工移走的残留跳过。安装器保留自定义文件和无凭据的历史项，旧程序目录由管理员单独管理。
 - 历史链接归入 RustDeskRev Recovery 下的 history-安装事务编号，文件名为安装记录 Changes 数组的从零开始的索引，补齐至少三位数字并加 .saved。保留对应的 .complete 记录，其中 Saved 和 Prior 是原路径和目录校验值。普通回滚使用对应安装包的 --rollback。若要恢复手工归档前的旧安装器状态，先核验原记录和归档清单，恢复记录引用的文件和目录到原路径，遇到冲突停止。保持独立访问方式，避免依赖待恢复的远控会话。
+
+## 1.0.5 本地候选版
+
+升级前保留独立管理员通道，备份安装程序、配置和恢复记录。Setup 与 MSI 分开测试。不要跨安装方式覆盖。Setup 支持管理员运行同版安装器 --rollback --apply。MSI 安装失败依赖 Windows Installer 事务回滚。主动退版需使用事先验证的虚拟机快照或系统备份，禁止直接降级覆盖。
+
+查看受限恢复目录下的 .health 记录。registered 表示本机探针连续确认注册，waiting-registration 表示本地被控已启动、等待网络注册，ipc-unavailable 表示未确认本机被控服务。desktop-incomplete 提示原桌面未完全恢复。需独立验证远端连接、显示与输入，确认后才可用于无人值守批量更新。

@@ -186,10 +186,11 @@ printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a
 python3 -B tools/multipath/test_release_payload.py
 python3 tools/multipath/package_linux.py "$BUNDLE" "$RUNTIME" dist
 export SOURCE_DATE_EPOCH=1798444800
-python3 tools/multipath/package_msi.py "$WIN_STAGE" dist
+(cd tools/release && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -tags msirecovery -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui -X main.version=1.0.5" -o ../../resume.exe .)
+python3 tools/multipath/package_msi.py "$WIN_STAGE" dist --recovery resume.exe
 ~~~
 
-MSI 采用安装产品版本 2.0.5，以便从 1.5.12 等试用包升级。应用名与界面仍显示 1.0.5。Debian 和 RPM 包的 Epoch 均为 1。后续 MSI 必须继续提高产品版本并同步调整文件标识。MSI 用独立的 UpgradeCode、64 位组件、安装状态、协议和服务。保留 R2 的默认目录方式，配置 REINSTALLMODE=amus，要求完整重写本应用的文件，没有自定义安装对话框或自定义执行操作。验证阶段检查安装表并用 msiextract 比对原文件。DEB、RPM 的系统服务单元默认不启用。AppImage 不安装服务。后续发布同步更新不带末尾换行的 PRODUCT_VERSION、Flutter 版本和构建号、Windows 资源、诊断接收版本列表、文件摘要与分发说明。后端先放行新版本。保留已有版本用于升级和回退测试。
+MSI 采用安装产品版本 2.0.5，以便从 1.5.12 等试用包升级。应用名与界面仍显示 1.0.5。Debian 和 RPM 包的 Epoch 均为 1。后续 MSI 必须继续提高产品版本并同步调整文件标识。MSI 用独立的 UpgradeCode、64 位组件、安装状态、协议和服务。保留 R2 的默认目录方式，配置 REINSTALLMODE=amus，要求完整重写本应用的文件，使用内嵌的固定恢复助手执行事务内服务检查，按原会话恢复界面。验证阶段检查安装表并用 msiextract 比对原文件。DEB、RPM 的系统服务单元默认不启用。AppImage 不安装服务。后续发布同步更新不带末尾换行的 PRODUCT_VERSION、Flutter 版本和构建号、Windows 资源、诊断接收版本列表、文件摘要与分发说明。后端先放行新版本。保留已有版本用于升级和回退测试。
 
 ## 管理前端和账号 API
 

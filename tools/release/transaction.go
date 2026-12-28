@@ -126,7 +126,18 @@ type Service struct {
 	Start              uint32
 	Image              string
 }
+type DesktopIntent struct {
+	Session    uint32
+	Login      string
+	Tray, Main bool
+}
+type RestorePlan struct {
+	Wanted   Service
+	Desktops []DesktopIntent
+	Identity string
+}
 type Journal struct {
+	Resume                                     *RestorePlan `json:",omitempty"`
 	ID, Version, Kind, Owner, Target, Original string
 	Before, Legacy                             Service
 	Previous, LegacyStamp                      string
