@@ -234,10 +234,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
-      bind.sessionSetFlutterOption(sessionId: gFFI.sessionId,
-          k: 'game-paused', v: state == AppLifecycleState.paused ? 'Y' : '');
-    }
     if (state == AppLifecycleState.paused && !_videoSuspended) {
       _videoSuspended = true;
       inputModel.enterOrLeave(false);
@@ -1442,6 +1438,7 @@ void showOptions(
       await toolbarViewStyle(context, id, gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
+  final frameRates = await toolbarFrameRates(id, gFFI);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
   List<TToggleMenu> displayToggles =
@@ -1470,6 +1467,7 @@ void showOptions(
     var imageQuality =
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
+    final rate = (frameRates.isEmpty ? '' : frameRates.first.groupValue).obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
     final radios = [
       for (var e in viewStyleRadios)
@@ -1500,6 +1498,12 @@ void showOptions(
                   }
                 : null)),
       const Divider(color: MyTheme.border),
+      for (final e in frameRates)
+        Obx(() => getRadio<String>(e.child, e.value, rate.value, (v) {
+              e.onChanged?.call(v);
+              if (v != null && v != 'custom') rate.value = v;
+            })),
+      if (frameRates.isNotEmpty) const Divider(color: MyTheme.border),
       for (var e in codecRadios)
         Obx(() => getRadio<String>(
             e.child,

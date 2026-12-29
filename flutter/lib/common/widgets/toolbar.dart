@@ -854,27 +854,9 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
 Future<List<TRadioMenu<String>>> toolbarImageQuality(
     BuildContext context, String id, FFI ffi) async {
   final sid = ffi.sessionId;
-  final desktop = ffi.connType == ConnType.defaultConn;
-  final preferred = desktop &&
-      await bind.sessionGetFlutterOption(sessionId: sid, k: 'stream-profile') ==
-          'game';
-  final status = preferred
-      ? await bind.sessionGetOption(sessionId: sid, arg: 'game-status') ?? ''
-      : '';
-  final game = preferred && status.contains(' FPS');
-  final capped = preferred &&
-      (int.tryParse(await bind.sessionGetFlutterOption(
-              sessionId: sid, k: 'game-cap') ?? '') ?? 0) > 0;
-  final groupValue = game
-      ? 'game'
-      : await bind.sessionGetImageQuality(sessionId: sid) ?? '';
+  final groupValue = await bind.sessionGetImageQuality(sessionId: sid) ?? '';
   onChanged(String? value) async {
     if (value == null) return;
-    if (desktop) {
-      await bind.sessionSetFlutterOption(
-          sessionId: sid, k: 'stream-profile', v: value == 'game' ? 'game' : '');
-    }
-    if (value == 'game') return;
     await bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: value);
   }
 
@@ -897,23 +879,6 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
         groupValue: groupValue,
         onChanged: onChanged,
         actionId: kShortcutActionImageQualityLow),
-    if (desktop)
-      TRadioMenu<String>(
-        child: optionHelpLabel('Game streaming', 'game-stream-tip'),
-        value: 'game',
-        groupValue: groupValue,
-        onChanged: onChanged,
-      ),
-    if (capped)
-      TRadioMenu<String>(
-        child: Text("${translate('Video bitrate limit')} · ${translate('Auto')}"),
-        value: 'auto-game-cap',
-        groupValue: groupValue,
-        onChanged: (_) async {
-          await bind.sessionSetFlutterOption(
-              sessionId: sid, k: 'game-cap', v: '');
-        },
-      ),
     TRadioMenu<String>(
       child: Text(translate('Custom')),
       value: kRemoteImageQualityCustom,
@@ -924,6 +889,38 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
       },
     ),
   ], ownedActionIds: _kToolbarImageQualityActionIds);
+}
+
+Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi) async {
+  if (ffi.connType != ConnType.defaultConn ||
+      versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0) return [];
+  final sid = ffi.sessionId;
+  if (await bind.mainIsUsingPublicServer()) {
+    try {
+      if (ConnectionTypeState.find(id).direct.value != ConnectionType.strDirect) return [];
+    } catch (_) {
+      return [];
+    }
+  }
+  final current = int.tryParse(await bind.sessionGetOption(
+          sessionId: sid, arg: 'rev-fps-limit') ?? '') ?? 0;
+  const options = [0, 30, 60, 90, 120];
+  final selected = options.contains(current) ? '$current' : 'custom';
+  return [
+    for (final fps in options)
+      TRadioMenu<String>(
+          child: Text(fps == 0 ? "${translate('FPS')} · ${translate('Auto')}" : '$fps FPS'),
+          value: '$fps',
+          groupValue: selected,
+          onChanged: (_) => bind.sessionSetCustomFps(sessionId: sid, fps: fps)),
+    TRadioMenu<String>(
+        child: Text(selected == 'custom'
+            ? "${translate('Custom')} · $current FPS"
+            : "${translate('Custom')} FPS"),
+        value: 'custom',
+        groupValue: selected,
+        onChanged: (_) => frameRateDialog(ffi, current)),
+  ];
 }
 
 Future<List<TRadioMenu<String>>> toolbarCodec(

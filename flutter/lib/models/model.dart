@@ -3903,7 +3903,6 @@ class CursorModel with ChangeNotifier {
 }
 
 class QualityMonitorData {
-  String? game;
   String? mediaRtt;
   String? decodeQueue;
   String? speed;
@@ -3946,7 +3945,6 @@ class QualityMonitorModel with ChangeNotifier {
     }
   }
 
-  String _lastGame = '';
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
       final playback = evt['playback'];
@@ -3955,28 +3953,6 @@ class QualityMonitorModel with ChangeNotifier {
         if (parts.length == 3) {
           _data.mediaRtt = parts[0] == '-' ? null : '${parts[0]} ms';
           _data.decodeQueue = parts[1] == '-' ? null : '${parts[1]} / ${parts[2]} ms';
-        }
-      }
-      final game = evt['game'];
-      if (game is String && game.isNotEmpty && game != _lastGame) {
-        _lastGame = game;
-        if (game == 'standard') {
-          _data.game = null;
-        } else if (game == 'pending') {
-          _data.game = translate('Waiting for confirmation');
-        } else if (game.contains(' FPS')) {
-          _data.game = game;
-        } else {
-          _data.game = null;
-          final reason = const {
-            'off-4': 'Game bitrate limit unavailable',
-            'off-9': 'Game resolution unavailable',
-            'off-6': 'Game session requirements',
-            'off-7': 'Game encoder unavailable',
-            'off-8': 'Game encoder unavailable',
-            'timeout': 'Game streaming timed out',
-          }[game] ?? 'Game streaming unavailable';
-          showToast(translate(reason));
         }
       }
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {

@@ -85,7 +85,6 @@ pub struct Remote<T: InvokeUiSession> {
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     // Set after PeerInfo for this round, not when the transport connects.
-    game: crate::gaming::protocol::Viewer,
     is_connected: bool,
     // Whether the scheduled initial snapshot may still be sent.
     // The connection loop clears this when handling its result or a live clipboard update.
@@ -141,7 +140,6 @@ impl<T: InvokeUiSession> Remote<T> {
             remove_jobs: Default::default(),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
-            game: Default::default(),
             is_connected: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
@@ -304,8 +302,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 let mut rx_clip_client = rx_clip_client_holder.0.lock().await;
 
-                let mut game_timer=time::interval(Duration::from_millis(250));
-                game_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
@@ -410,41 +406,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                             }
                         }
-                        _ = game_timer.tick(), if self.is_connected && self.first_frame && self.handler.is_default() => {
-                            let (wanted, paused, retry, cap) = {
-                                let mut lc = self.handler.lc.write().unwrap();
-                                let wanted = lc.get_ui_flutter("stream-profile") == "game";
-                                let cap = if wanted { lc.get_ui_flutter("game-cap").parse::<u32>()
-                                    .ok().filter(|v| (1000..=100000).contains(v)).unwrap_or(0) } else { 0 };
-                                (wanted, lc.game_paused, std::mem::take(&mut lc.game_retry), cap)
-                            };
-                            let selected = wanted && !paused && self.video_threads.len() == 1
-                                && hbb_common::config::Config::get_option("enable-game-stream") != "N";
-                            if retry { self.game.retry(); }
-                            let outgoing=if selected{
-                                let (&display,thread)=self.video_threads.iter().next().unwrap();
-                                let mut stats=thread.stats.lock().unwrap();
-                                self.game.tick(Some((display,cap)),Some(&mut stats))
-                            }else{self.game.tick(None,None)};
-                            if let Some(m)=outgoing{allow_err!(peer.send(&m).await);}
-                            let label = if wanted && !paused && !selected {
-                                "off-6"
-                            } else { &self.game.label };
-                            let changed = {
-                                let mut lc = self.handler.lc.write().unwrap();
-                                if lc.game_status == label { false } else {
-                                    lc.game_status = label.to_owned();
-                                    true
-                                }
-                            };
-                            if changed {
-                                crate::diagnostics::playback_mode(label);
-                                self.handler.update_quality_status(QualityStatus {
-                                    game: Some(if label.is_empty() { "standard".into() } else { label.to_owned() }),
-                                    ..Default::default()
-                                });
-                            }
-                        }
                         _ = status_timer.tick() => {
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
@@ -515,7 +476,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 || self.video_threads.values().map(|v| v.video_queue.read().unwrap().len()).max().unwrap_or_default(),
                                 self.video_format, &peer,
                             );
-                            if self.game.gen==0 {self.fps_control(direct, fps.clone(), &mut peer).await;}
+                            if media.retry_primary_frame() {
+                                allow_err!(peer.send(&crate::client::LoginConfigHandler::refresh()).await);
+                            }
+                            self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -1730,8 +1694,9 @@ impl<T: InvokeUiSession> Remote<T> {
         } else {
             min_decode_fps * 4 / 5 // 30 got 24
         };
-        if stable && min_decode_fps >= custom_fps && custom_fps >= 30 {
-            limited_fps = custom_fps;
+        if stable && custom_fps >= 30 {
+            // Remove spare decoder headroom gradually once the live queue has drained.
+            limited_fps = recover_capacity(limited_fps, min_decode_fps, self.last_auto_fps, custom_fps);
         }
         if limited_fps > custom_fps {
             limited_fps = custom_fps;
@@ -1874,12 +1839,6 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(thread) = self.video_threads.get_mut(&display) else {
             return;
         };
-        {
-            let depth=thread.video_queue.read().unwrap().len() as u32;
-            let mut stats=thread.stats.lock().unwrap();
-            stats.bytes=stats.bytes.saturating_add(crate::gaming::payload(&vf).0);
-            stats.peak=stats.peak.max(depth);
-        }
         if Self::contains_key_frame(&vf) {
             thread
                 .video_sender
@@ -1889,7 +1848,6 @@ impl<T: InvokeUiSession> Remote<T> {
             let video_queue = thread.video_queue.read().unwrap();
             if video_queue.force_push((vf, std::time::Instant::now())).is_some() {
                 drop(video_queue);
-                let mut s=thread.stats.lock().unwrap();s.overflow=s.overflow.saturating_add(1);drop(s);
                 self.handler.refresh_video(display as _);
             } else {
                 thread.video_sender.send(MediaData::VideoQueue).ok();
@@ -1904,9 +1862,6 @@ impl<T: InvokeUiSession> Remote<T> {
                     if !media.enabled() || media.accepts(vf.display, false, Self::contains_key_frame(&vf)) {
                         self.handle_video_frame(vf, peer).await;
                     }
-                }
-                Some(message::Union::GameStream(m)) if self.is_connected && self.handler.is_default() && data.len()<=264 => {
-                    if let Some(reply)=self.game.status(m){allow_err!(peer.send(&reply).await);}
                 }
                 Some(message::Union::MediaRoute(control)) if self.is_connected => {
                     media.receive(control);
@@ -1953,7 +1908,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        self.game.capable=self.handler.is_default() && pi.features.as_ref().is_some_and(|f|f.game_stream_v1);
                         media.peer_ready(pi.features.as_ref().is_some_and(|f| f.media_route_v1));
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
@@ -3117,11 +3071,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
-        let stats = Arc::new(std::sync::Mutex::new(crate::gaming::Receive::default()));
         let latency = Arc::new(PlaybackCost::default());
         let video_thread = VideoThread {
             latency: latency.clone(), recent_wait: 0,
-            stats: stats.clone(),
             video_queue: video_queue.clone(),
             video_sender,
             decode_fps: decode_fps.clone(),
@@ -3147,8 +3099,6 @@ impl<T: InvokeUiSession> Remote<T> {
                   skip: bool| {
                 if skip {
                     if let Some(frame) = &first { frame.playback_result(false, true); }
-                    let mut s = stats.lock().unwrap();
-                    s.decoded = s.decoded.saturating_add(1);
                     return;
                 }
                 let first_image = first.as_ref().filter(|frame| !frame.has_submission());
@@ -3161,11 +3111,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     #[cfg(all(feature = "vram", feature = "flutter"))]
                     handler.on_texture(display, _texture);
-                }
-                {
-                    let mut s=stats.lock().unwrap();
-                    s.decoded=s.decoded.saturating_add(1);
-                    if pixelbuffer || cfg!(all(feature="vram",feature="flutter")){s.submit();}
                 }
                 if let Some(frame) = &first {
                     frame.playback_result(pixelbuffer || cfg!(all(feature="vram",feature="flutter")), false);
@@ -3387,6 +3332,26 @@ impl RemoveJob {
     }
 }
 
+fn recover_capacity(conservative: usize, capacity: usize, previous: Option<usize>, cap: usize) -> usize {
+    let ceiling = capacity.min(cap);
+    let step = (cap / 8).clamp(3, 12);
+    let last = previous.unwrap_or(conservative);
+    conservative.max(ceiling.min(last.saturating_add(step))).min(ceiling)
+}
+
+#[test]
+fn mp66_drain_recovers_without_crossing_decode_or_user_limit() {
+    let mut last = 24;
+    for _ in 0..6 {
+        let next = recover_capacity(48, 60, Some(last), 60);
+        assert!(next >= last && next <= 60);
+        last = next;
+    }
+    assert_eq!(last, 60);
+    assert_eq!(recover_capacity(44, 55, Some(52), 90), 55);
+    assert_eq!(recover_capacity(80, 100, Some(48), 60), 60);
+}
+
 fn can_recover(clear: usize, last: usize, limit: usize, target: usize) -> bool {
     clear > 3 && limit > last && (limit - last >= 3 || (clear >= 6 && limit == target))
 }
@@ -3494,7 +3459,6 @@ fn pointer_move(data: &Data) -> bool {
 struct VideoThread {
     latency: Arc<PlaybackCost>,
     recent_wait: u32,
-    stats: Arc<std::sync::Mutex<crate::gaming::Receive>>,
     video_queue: Arc<RwLock<ArrayQueue<(VideoFrame, std::time::Instant)>>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
@@ -3586,7 +3550,6 @@ mod tests {
             0,
             VideoThread {
                 latency: Default::default(), recent_wait: 0,
-                stats: Default::default(),
                 video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),

@@ -1837,6 +1837,30 @@ void showConfirmSwitchSidesDialog(
   });
 }
 
+void frameRateDialog(FFI ffi, int current) {
+  final sid = ffi.sessionId;
+  double rate = current < kMinFps || current > kMaxFps ? 60 : current.toDouble();
+  ffi.dialogManager.show((setState, close, context) {
+    return CustomAlertDialog(
+      title: Text(translate('FPS')),
+      content: Row(mainAxisSize: MainAxisSize.min, children: [
+        Flexible(child: Slider(value: rate, min: kMinFps, max: kMaxFps,
+          divisions: ((kMaxFps - kMinFps) / 5).round(),
+          onChanged: (v) => setState(() => rate = v))),
+        Text('${rate.round()} FPS'),
+      ]),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('OK', onPressed: () async {
+          await bind.sessionSetCustomFps(sessionId: sid, fps: rate.round());
+          close();
+        }),
+      ],
+      onCancel: close,
+    );
+  });
+}
+
 customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
   double initQuality = kDefaultQuality;
   double initFps = kDefaultFps;
@@ -1848,7 +1872,7 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     direct =
         ConnectionTypeState.find(id).direct.value == ConnectionType.strDirect;
   } catch (_) {}
-  bool hideFps = (await bind.mainIsUsingPublicServer() && direct != true) ||
+  bool hideFps = ffi.connType == ConnType.defaultConn || (await bind.mainIsUsingPublicServer() && direct != true) ||
       versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0;
   bool hideMoreQuality =
       (await bind.mainIsUsingPublicServer() && direct != true) ||

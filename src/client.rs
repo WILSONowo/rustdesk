@@ -2965,9 +2965,6 @@ struct ConnToken {
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
-    pub game_status: String,
-    pub game_retry: bool,
-    pub game_paused: bool,
     id: String,
     pub conn_type: ConnType,
     pub is_terminal_admin: bool,
@@ -3030,6 +3027,20 @@ impl Deref for LoginConfigHandler {
     fn deref(&self) -> &Self::Target {
         &self.config
     }
+}
+
+fn frame_limit(requested: i32, unrestricted: bool) -> i32 {
+    let fps = if (5..=120).contains(&requested) { requested } else { 60 };
+    if unrestricted { fps } else { fps.min(30) }
+}
+
+#[test]
+fn mp66_frame_limit_respects_policy_and_custom_rates() {
+    assert_eq!(frame_limit(0, true), 60);
+    assert_eq!(frame_limit(120, false), 30);
+    assert_eq!(frame_limit(15, false), 15);
+    assert_eq!(frame_limit(75, true), 75);
+    assert_eq!(frame_limit(i32::MAX, true), 60);
 }
 
 impl LoginConfigHandler {
@@ -3535,15 +3546,17 @@ impl LoginConfigHandler {
                 quality
             };
             msg.custom_image_quality = quality << 8;
-            #[cfg(feature = "flutter")]
-            if let Some(custom_fps) = self.options.get("custom-fps") {
-                let mut custom_fps = custom_fps.parse().unwrap_or(30);
-                if !allow_more && custom_fps > 30 {
-                    custom_fps = 30;
-                }
-                msg.custom_fps = custom_fps;
-                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
-            }
+        }
+        #[cfg(feature = "flutter")]
+        if self.conn_type == ConnType::DEFAULT_CONN || q == "custom" {
+            let limit = if self.conn_type == ConnType::DEFAULT_CONN {
+                self.frame_preference()
+            } else {
+                self.options.get("custom-fps").and_then(|v| v.parse().ok()).unwrap_or(30)
+            };
+            let fps = frame_limit(limit, !crate::using_public_server() || self.direct == Some(true));
+            msg.custom_fps = fps;
+            *self.custom_fps.lock().unwrap() = Some(fps as usize);
         }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
@@ -3715,6 +3728,9 @@ impl LoginConfigHandler {
             res = Some(msg_out);
         }
         let mut config = self.load_config();
+        if self.conn_type == ConnType::DEFAULT_CONN && !config.options.contains_key("rev-fps-limit") {
+            config.options.insert("rev-fps-limit".into(), self.frame_preference().to_string());
+        }
         config.image_quality = value;
         self.save_config(config);
         res
@@ -3733,6 +3749,10 @@ impl LoginConfigHandler {
     /// * `fps` - The given fps.
     /// * `save_config` - Save the config.
     pub fn set_custom_fps(&mut self, fps: i32, save_config: bool) -> Message {
+        let preference = if (5..=120).contains(&fps) { fps } else { 0 };
+        let fps = if save_config && self.conn_type == ConnType::DEFAULT_CONN {
+            frame_limit(preference, !crate::using_public_server() || self.direct == Some(true))
+        } else { fps };
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             custom_fps: fps,
@@ -3742,9 +3762,12 @@ impl LoginConfigHandler {
         msg_out.set_misc(misc);
         if save_config {
             let mut config = self.load_config();
-            config
-                .options
-                .insert("custom-fps".to_owned(), fps.to_string());
+            if self.conn_type == ConnType::DEFAULT_CONN {
+                config.options.insert("rev-fps-limit".into(), preference.to_string());
+            }
+            if preference != 0 {
+                config.options.insert("custom-fps".into(), preference.to_string());
+            }
             self.save_config(config);
         }
         *self.custom_fps.lock().unwrap() = Some(fps as _);
@@ -3752,7 +3775,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_option(&self, k: &str) -> String {
-        if k=="game-status" {return self.game_status.clone();}
+        if k == "rev-fps-limit" { return self.frame_preference().to_string(); }
         if let Some(v) = self.config.options.get(k) {
             v.clone()
         } else {

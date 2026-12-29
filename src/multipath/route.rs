@@ -55,6 +55,7 @@ pub(crate) struct Route {
     family: u32,
     direct_displays: u64,
     refresh_displays: u64,
+    primary_refresh: Option<(Instant, u64)>,
 }
 
 struct Trial {
@@ -162,6 +163,7 @@ impl Route {
             family: 0,
             direct_displays: 0,
             refresh_displays: 0,
+            primary_refresh: None,
         }
     }
 
@@ -667,6 +669,9 @@ impl Route {
         self.active = false;
         self.key_deadline = None;
         self.prepared = false;
+        if self.role == Role::Viewer && was_active && !self.primary_lost && self.direct_displays != 0 {
+            self.primary_refresh = Some((Instant::now(), self.direct_displays));
+        }
         self.refresh_displays |= if self.split { u64::MAX } else { self.direct_displays };
         self.direct_displays = 0;
         if self.enabled()
@@ -831,6 +836,18 @@ impl Route {
         }
     }
 
+    // Do not treat an idle desktop as packet loss. Only retry after an actual route change.
+    pub fn retry_primary_frame(&mut self) -> bool {
+        let Some((since, mask)) = self.primary_refresh else { return false; };
+        if self.active || self.primary_lost || self.refresh_displays & mask == 0 {
+            self.primary_refresh = None;
+            return false;
+        }
+        if since.elapsed() < Duration::from_millis(750) { return false; }
+        self.primary_refresh = None;
+        true
+    }
+
     // Late frames from the old transport must not enter a decoder after the first
     // key frame on the new one. Track displays independently for multi-monitor use.
     pub fn accepts(&mut self, display: i32, direct: bool, key: bool) -> bool {
@@ -849,6 +866,7 @@ impl Route {
                 if self.direct_displays == 0 || self.retiring.is_some() {
                     crate::diagnostics::switched(super::transport::label(self.family));
                 }
+                self.primary_refresh = None;
                 self.direct_displays |= mask;
                 self.retiring = None;
                 self.key_deadline = None;
@@ -924,6 +942,20 @@ mod tests {
         .unwrap();
         assert!(view.active());
         (view, host)
+    }
+
+    #[test]
+    fn mp66_fallback_refresh_is_once_and_cancelled_by_primary_key() {
+        let mut view = Route::new(Role::Viewer, None);
+        let due = Instant::now() - Duration::from_secs(1);
+        view.refresh_displays = 1;
+        view.primary_refresh = Some((due, 1));
+        assert!(!view.accepts(0, false, false));
+        assert!(view.retry_primary_frame());
+        assert!(!view.retry_primary_frame());
+        view.primary_refresh = Some((due, 1));
+        assert!(view.accepts(0, false, true));
+        assert!(!view.retry_primary_frame());
     }
 
     #[tokio::test]

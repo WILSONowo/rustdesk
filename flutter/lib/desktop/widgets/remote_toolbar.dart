@@ -1769,6 +1769,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
         imageQuality(),
+        if (ffi.connType == ConnType.defaultConn) frameRates(),
         codec(),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(
@@ -1988,6 +1989,21 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                     ffi: ffi))
                 .toList(),
           );
+        });
+  }
+
+  frameRates() {
+    return futureBuilder(
+        future: toolbarFrameRates(id, ffi),
+        hasData: (data) {
+          final rates = data as List<TRadioMenu<String>>;
+          if (rates.isEmpty) return Offstage();
+          return _SubmenuButton(
+              ffi: ffi,
+              child: Text(translate('FPS')),
+              menuChildren: rates.map((e) => RdoMenuButton<String>(
+                  value: e.value, groupValue: e.groupValue,
+                  onChanged: e.onChanged, child: e.child, ffi: ffi)).toList());
         });
   }
 
