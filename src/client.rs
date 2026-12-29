@@ -3035,6 +3035,20 @@ fn frame_limit(requested: i32, unrestricted: bool) -> i32 {
 }
 
 #[test]
+fn mp66_legacy_fps_and_explicit_auto() {
+    let mut login = LoginConfigHandler::default();
+    login.config.image_quality = "balanced".into();
+    login.config.options.insert("custom-fps".into(), "30".into());
+    assert_eq!(login.frame_preference(), 0);
+    login.config.image_quality = "custom".into();
+    assert_eq!(login.frame_preference(), 30);
+    for (raw, expected) in [("75", 75), ("0", 0), ("9999", 0), ("a", 0)] {
+        login.config.options.insert("rev-fps-limit".into(), raw.into());
+        assert_eq!(login.frame_preference(), expected);
+    }
+}
+
+#[test]
 fn mp66_frame_limit_respects_policy_and_custom_rates() {
     assert_eq!(frame_limit(0, true), 60);
     assert_eq!(frame_limit(120, false), 30);
@@ -3506,6 +3520,14 @@ impl LoginConfigHandler {
     /// # Arguments
     pub fn get_config(&mut self) -> &mut PeerConfig {
         &mut self.config
+    }
+
+    fn frame_preference(&self) -> i32 {
+        self.options.get("rev-fps-limit").or_else(|| {
+            self.options.get("custom-fps")
+                .filter(|v| self.image_quality == "custom" || v.as_str() != "30")
+        }).and_then(|v| v.parse::<i32>().ok())
+          .filter(|v| (5..=120).contains(v)).unwrap_or(0)
     }
 
     /// Get [`OptionMessage`] of the current [`LoginConfigHandler`].
