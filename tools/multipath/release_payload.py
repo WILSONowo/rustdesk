@@ -76,7 +76,10 @@ def validate(root, system):
                          'desktop_multi_window_plugin.dll', 'window_manager_plugin.dll'})
     else:
         required.update({'lib/libflutter_linux_gtk.so', 'lib/libtexture_rgba_renderer_plugin.so',
-                         'lib/libdesktop_multi_window_plugin.so', 'lib/libwindow_manager_plugin.so'})
+                         'lib/libdesktop_multi_window_plugin.so', 'lib/libwindow_manager_plugin.so',
+                         'lib/libdesktop_drop_plugin.so', 'lib/libfile_selector_linux_plugin.so',
+                         'lib/libflutter_custom_cursor_plugin.so', 'lib/libscreen_retriever_plugin.so',
+                         'lib/liburl_launcher_linux_plugin.so', 'lib/libwindow_size_plugin.so'})
     required.update({'data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin'})
     expected = required | {'data/icudtl.dat'}
     if not windows:

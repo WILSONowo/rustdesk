@@ -30,9 +30,18 @@ class PayloadTest(unittest.TestCase):
         (self.root / 'lib').mkdir()
         for name in ['lib/libapp.so', 'lib/librustdesk.so', 'rustdeskrev', 'lib/libflutter_linux_gtk.so',
                      'lib/libdesktop_multi_window_plugin.so', 'lib/libtexture_rgba_renderer_plugin.so',
-                     'lib/libwindow_manager_plugin.so']:
+                     'lib/libwindow_manager_plugin.so', 'lib/libdesktop_drop_plugin.so',
+                     'lib/libfile_selector_linux_plugin.so', 'lib/libflutter_custom_cursor_plugin.so',
+                     'lib/libscreen_retriever_plugin.so', 'lib/liburl_launcher_linux_plugin.so',
+                     'lib/libwindow_size_plugin.so']:
             (self.root / name).write_bytes(b'x')
         self.check_payload('linux')
+        for plugin in (self.root / 'lib').glob('*plugin.so'):
+            with self.subTest(plugin=plugin.name):
+                plugin.unlink()
+                with self.assertRaisesRegex(ValueError, 'missing components'):
+                    validate(self.root, 'linux')
+                plugin.write_bytes(b'x')
 
     def test_windows(self):
         for name in ['data/app.so', 'librustdesk.dll', 'RustDeskRev.exe', 'LICENCE',
@@ -85,8 +94,11 @@ class PayloadTest(unittest.TestCase):
             link.symlink_to(self.assets / 'NOTICES.Z')
         except OSError:
             return  # Windows can restrict symlink creation.
-        with self.assertRaises(ValueError):
-            validate(self.root, system)
+        try:
+            with self.assertRaisesRegex(ValueError, 'Links or reparse points'):
+                validate(self.root, system)
+        finally:
+            link.unlink()
 
 
 if __name__ == '__main__':

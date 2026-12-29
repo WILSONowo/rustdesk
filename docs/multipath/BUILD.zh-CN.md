@@ -81,18 +81,22 @@ done
 
 ## Linux 客户端
 
-在以下命令前导出 VCPKG_ROOT，指向已引导的独立 vcpkg 根目录。让 Flutter 和 rustup 在 PATH 中可用。
+Linux x64 发行版沿用官方 Ubuntu 18.04 目标 ABI。宿主与打包容器可以使用 Debian 12。为原生库、vcpkg（包括 FFmpeg）、Flutter 插件及 libdrmtap 统一使用目标工具链或 sysroot。目标上限为 glibc 2.27、GLIBCXX 3.4.25。使用与目标匹配的 Wayland 头文件和 wayland-scanner，例如 1.14。只更换链接器会留下对新版函数的调用。准备 Meson、Ninja、EGL 和 GLES 开发包。导出 VCPKG_ROOT，指向已引导的独立 vcpkg 根目录。让 Flutter 和 rustup 在 PATH 中可用。
 
 ~~~bash
 cd client
 export RUSTUP_TOOLCHAIN=1.90.0
 "$VCPKG_ROOT/vcpkg" install --triplet x64-linux --x-install-root="$VCPKG_ROOT/installed"
 (cd flutter && flutter pub get --enforce-lockfile)
-cargo build --locked --release --lib --features flutter,hwcodec,unix-file-copy-paste
+cargo build --locked --release --lib --features flutter,hwcodec,unix-file-copy-paste,drm,drm-wake
+python3 -B -c 'import build; print(build.build_libdrmtap_so())'
 (cd flutter && flutter build linux --release --no-pub)
-cd flutter/build/linux/x64/release/bundle
-./rustdeskrev --version
+BUNDLE="$PWD/flutter/build/linux/x64/release/bundle"
+DRMTAP="$PWD/third_party/libdrmtap/build-pkg/libdrmtap.so.0.6.5"
+LD_BIND_NOW=1 "$BUNDLE/rustdeskrev" --version
 ~~~
+
+libdrmtap 由 build.py 固定到 7cb07f45fb3a59037e9f4833e723d6cbfcd85496。保留上一级源码目录的 LICENSE，启用 EGL，关闭特权 helper。使用独立的构建目录，清理插件的构建机 RUNPATH，主程序保留 `$ORIGIN/lib`。服务进程只从 /usr/lib/rustdeskrev/libdrmtap.so.0 加载。DRM 采集需安装系统服务并由用户开启，未满足条件时沿用 PipeWire 路径。显示器唤醒由原有 DRM 逻辑控制。
 
 更新 vcpkg、libvpx 或工具链时请使用新目标目录，确认 release 下本次 scrap 生成的 vpx_ffi.rs 对应实际链接库。本次 Linux x64 的 libvpx 1.17.0 需要 `VPX_ENCODER_ABI_VERSION = 39`。MP3 增加头文件、库和 vcpkg 元数据的重新生成触发条件。发布前用下方原生测试的 `software_keyframes_survive_the_media_wire_format` 对编解码往返做实际检查。
 
@@ -175,13 +179,17 @@ python -B tools/multipath/package_msi.py "$env:WIN_STAGE" dist --wix-dir "$env:W
 
 Linux 发行包在 Debian 12 的干净打包环境内生成。依赖 dpkg、file、Python 3、rpm、rpm2cpio、cpio、squashfs-tools、binutils、desktop-file-utils。准备 [AppImage type-2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/continuous) 的 runtime-x86_64，实测版本对应 `fedfad51acc2860b2916a1eef32ba4a500ff31ef`。continuous 标签会变化，脚本只接受下列 SHA-256。完整交付包现有 AppImage 的前 944632 字节也是这份运行时，若要复现可用 `head -c 944632` 提取并校验。
 
-在 client 根目录执行以下命令。RUNTIME、BUNDLE 分别指向已核实的运行时文件和完整 Linux bundle。输出目录中不能已有同名文件。
+在 client 根目录使用 Python 3.11 或更新版本打包。RUNTIME、BUNDLE、DRMTAP 分别指向已核实的运行时文件、完整 Linux bundle 和带版本号的共享库。BASE 指向 [官方 1.5.5 x86_64 AppImage](https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.AppImage)。打包器验证 SHA-256 后离线提取 AppRun、兼容加载器和桌面依赖，排除原版客户端、图标、入口及采集库。更新基底须同步检查偏移量、排除清单和运行库。输出目录中不能已有同名文件。
 
 ~~~bash
 printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 "$RUNTIME" | sha256sum -c -
 python3 -B tools/multipath/test_release_payload.py
-python3 tools/multipath/package_linux.py "$BUNDLE" "$RUNTIME" dist
+printf '%s  %s\n' 9ba9e4f84956ddbe72199876d2b14380eadef4c604a0e6d203367c0a91a46df3 "$BASE" | sha256sum -c -
+python3 -B tools/multipath/test_package_linux.py
+python3 -B tools/multipath/package_linux.py "$BUNDLE" "$RUNTIME" dist --drmtap "$DRMTAP" --base "$BASE"
 ~~~
+
+在隔离的 Debian 和 Fedora 环境中测试从上一包升级、启动、协议注册和卸载。用 `LD_BIND_NOW=1` 在旧版和新版桌面分别运行 AppImage 的 `--version`，无 FUSE 时可用 `--appimage-extract-and-run --version`。AppImage 通过 AppRun 选择加载器，普通安装包保留系统解释器。实机验收包括 Wayland 被控采集、熄屏恢复、PipeWire 回退、托盘与主控端连接。
 
 DEB、RPM 保留 Epoch 1。在 systemd 上安装或升级会启用并启动 rustdeskrev 服务，卸载时停止并禁用。服务单元取自 res/rustdesk.service，使用 Rev 的名称和目录。AppImage 免安装。版本更新须同步不带末尾换行的 PRODUCT_VERSION、Flutter 版本和构建号、诊断接收版本列表及分发说明。
 
@@ -230,7 +238,7 @@ python3 -B tools/multipath/qa.py "$BUNDLE" "$SERVER_DIR" --mode quic-load --cond
 python3 -B tools/multipath/qa.py "$BUNDLE" "$SERVER_DIR" --mode tcp-load --condition narrow
 python3 -B tools/multipath/qa_shared.py "$BUNDLE" "$SERVER_DIR" --udp-relay
 python3 -B tools/multipath/qa_shared.py "$BUNDLE" "$SERVER_DIR"
-cargo test --locked --release --lib --features flutter,hwcodec,unix-file-copy-paste --no-run
+cargo test --locked --release --lib --features flutter,hwcodec,unix-file-copy-paste,drm,drm-wake --no-run
 (cd flutter && flutter test --no-pub)
 ~~~
 

@@ -84,10 +84,14 @@ if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_DIR AND WAYLAND_SCANNER)
       VERBATIM
     )
 
-    # Generate protocol code
+    # Ubuntu 18.04 ships wayland-scanner 1.14, before private-code was added.
+    set(WAYLAND_CODE_MODE private-code)
+    if(WAYLAND_SCANNER_PKG_VERSION VERSION_LESS "1.15")
+      set(WAYLAND_CODE_MODE code)
+    endif()
     add_custom_command(
       OUTPUT "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-protocol.c"
-      COMMAND ${WAYLAND_SCANNER} private-code
+      COMMAND ${WAYLAND_SCANNER} ${WAYLAND_CODE_MODE}
         ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
         "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-protocol.c"
       DEPENDS ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
