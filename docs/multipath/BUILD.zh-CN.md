@@ -107,7 +107,7 @@ mkdir -p "$jni"
 cp target/aarch64-linux-android/release/liblibrustdesk.so "$jni/librustdesk.so"
 cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$jni/"
 cd flutter
-flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.11 --build-number=94
+flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.0.11 --build-number=95
 apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
