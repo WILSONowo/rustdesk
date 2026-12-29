@@ -24,7 +24,7 @@ pub(super) async fn write(tx: &mut (impl AsyncWrite + Unpin), record: Record) ->
         tx.write_all(&record.bytes).await?;
         tx.flush().await
     })
-    .await??;
+    .await.map_err(|_| anyhow!("backup write deadline"))??;
     Ok(())
 }
 
@@ -44,7 +44,7 @@ pub(super) async fn read(
         rx.read_exact(&mut data).await?;
         port.submit(number, data.into())
     })
-    .await??;
+    .await.map_err(|_| anyhow!("backup write deadline"))??;
     Ok(())
 }
 

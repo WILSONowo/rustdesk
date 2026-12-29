@@ -11,6 +11,24 @@ use crate::{
     ui_session_interface::{InvokeUiSession, Session},
 };
 
+fn retry_network_error(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    !["deny", "denied", "refused by", "password", "permission", "restricted", "not allowed",
+      "key mismatch", "handshake", "manual", "closed by", "reject", "unauthorized"].iter().any(|s| e.contains(s))
+        && ["offline", "timeout", "timed out", "deadline", "unreachable", "network",
+            "reset", "failed to connect", "os error 10054", "os error 104"].iter().any(|s| e.contains(s))
+}
+
+#[test]
+fn mp72_dial_policy_stops_before_authentication_errors() {
+    for msg in ["Password denied", "Handshake timeout", "network permission denied",
+        "Reset by peer: rejected", "Closed by peer", "Peer identity changed"] {
+        assert!(!retry_network_error(msg));
+    }
+    assert!(retry_network_error("network unreachable"));
+    assert!(retry_network_error("os error 10054"));
+}
+
 // Empirical no-data window before exposing the restart reconnect state to the UI.
 // Restart msgbox text is kept as a legacy UI fallback; Flutter handles the type as a control event.
 const RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -162,6 +180,19 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    fn recover_transport(&self, round: u32, key: Option<&[u8]>, local: std::net::IpAddr) -> bool {
+        let Some(key) = key else {return false};
+        if !cfg!(feature = "flutter") || !self.is_connected || self.sent_close_reason
+            || !self.handler.is_default() || self.handler.is_restarting_remote_device()
+            || self.handler.get_toggle_option("lock-after-session-end".into())
+            || !self.handler.connection_round_state.lock().unwrap().arm_recovery(round, key, local) {
+            return false;
+        }
+        crate::diagnostics::media_mark(0, 0, "reconnect");
+        self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
+        true
+    }
+
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
@@ -201,22 +232,75 @@ impl<T: InvokeUiSession> Remote<T> {
         if conn_type == ConnType::DEFAULT_CONN {
             client::warm_video_config();
         }
-        match Client::start(
-            &self.handler.get_id(),
-            key,
-            token,
-            conn_type,
-            self.handler.clone(),
-        )
-        .await
-        {
+        let recovery = self.handler.connection_round_state.lock().unwrap().take_recovery(round);
+        let id = self.handler.get_id();
+        let start = || Client::start(&id, key, token, conn_type, self.handler.clone());
+        let result = if let Some((since, expected, local)) = &recovery {
+            // Only retry establishment. Authentication, acceptance and permissions
+            // run exactly once on a fresh channel. No queued input crosses the gap.
+            let until = *since + Duration::from_secs(24);
+            let operation = async {
+                for delay in [500, 1400, 3000, 5000] {
+                    let end = Instant::now() + Duration::from_millis(delay);
+                    // No traffic. Wake early if the old local interface comes back.
+                    let mut missing = false;
+                    while Instant::now() < end {
+                        if !local.is_unspecified() && !local.is_loopback() {
+                            let up = std::net::UdpSocket::bind((*local, 0)).is_ok();
+                            if missing && up {
+                                crate::diagnostics::recovery(*since, "changed");
+                                break;
+                            }
+                            missing = !up;
+                        }
+                        time::sleep_until(end.min(Instant::now() + Duration::from_millis(500))).await;
+                    }
+                    if !self.handler.connection_round_state.lock().unwrap().current(round) {
+                        return Err(hbb_common::anyhow::anyhow!("Cancelled"));
+                    }
+                    crate::diagnostics::recovery(*since, "dial");
+                    match start().await {
+                        Ok(value) if value.0.0.is_secured() && value.0.2.as_ref() == Some(expected) => return Ok(value),
+                        Ok(_) => return Err(hbb_common::anyhow::anyhow!("Peer identity changed")),
+                        Err(error) if delay < 5000 && retry_network_error(&error.to_string()) => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(hbb_common::anyhow::anyhow!("Connection failed"))
+            };
+            tokio::pin!(operation);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = time::sleep_until(until) => break Err(hbb_common::anyhow::anyhow!("Timeout")),
+                    event = self.receiver.recv() => {
+                        if matches!(event, None | Some(Data::Close)) {
+                            crate::diagnostics::recovery(*since, "cancel");
+                            self.handle_disconnected(round);
+                            return;
+                        }
+                    }
+                    result = &mut operation => break result,
+                }
+            }
+        } else { start().await };
+        match result {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
-                self.handler
-                    .connection_round_state
-                    .lock()
-                    .unwrap()
-                    .set_connected();
+                {
+                    let mut state = self.handler.connection_round_state.lock().unwrap();
+                    if !state.current(round) { return; }
+                    state.set_connected();
+                }
                 let is_secured = peer.is_secured();
+                if let Some((since, _, previous)) = recovery.as_ref() {
+                    // Never reuse the controlled side's previous approval cache.
+                    self.handler.lc.write().unwrap().session_id = hbb_common::rand::random::<u64>().max(1);
+                    let now = peer.local_addr().ip();
+                    if !previous.is_unspecified() && !now.is_unspecified() && now != *previous {
+                        crate::diagnostics::recovery(*since, "changed");
+                    }
+                    crate::diagnostics::recovery(*since, "secured");
+                }
                 let trust = crate::trusted_devices::client::Session::new(
                     &self.handler.lc.read().unwrap(),
                     is_secured,
@@ -268,6 +352,11 @@ impl<T: InvokeUiSession> Remote<T> {
                     key,
                 );
                 if tcp_primary { media.on_tcp(); }
+                let local = peer.local_addr().ip();
+                let recovery_key = (conn_type == ConnType::DEFAULT_CONN && is_secured &&
+                    (tcp_primary || stream_type == "Relay") && !crate::common::is_direct_ip_access(&id))
+                    .then(|| pk.clone()).flatten();
+                if recovery_key.is_some() && matches!(&peer, Stream::Tcp(_)) { peer.set_send_timeout(5000); }
                 let mut media_label = media.label();
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
@@ -322,7 +411,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             match event {
                                 crate::multipath::Event::Send(signal) => {
                                     if let Err(err) = peer.send(&signal).await {
-                                        self.handler.on_establish_connection_error(err.to_string());
+                                        crate::diagnostics::ended("route_write");
+                                        if !self.recover_transport(round, recovery_key.as_deref(), local) {
+                                            if self.is_connected {
+                                                self.handler.msgbox("error", "Disconnected", &err.to_string(), "");
+                                            } else { self.handler.on_establish_connection_error(err.to_string()); }
+                                        }
                                         break;
                                     }
                                     media.attach_control(&mut peer);
@@ -341,7 +435,15 @@ impl<T: InvokeUiSession> Remote<T> {
                                 match res {
                                     Err(err) => {
                                         crate::diagnostics::issue(&err.to_string());
-                                        self.handler.on_establish_connection_error(err.to_string());
+                                        let reset = matches!(err.kind(), std::io::ErrorKind::ConnectionReset |
+                                            std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::TimedOut |
+                                            std::io::ErrorKind::BrokenPipe);
+                                        crate::diagnostics::ended(if reset { "read_reset" } else { "read_error" });
+                                        if !reset || !self.recover_transport(round, recovery_key.as_deref(), local) {
+                                            if self.is_connected {
+                                                self.handler.msgbox("error", "Disconnected", &err.to_string(), "");
+                                            } else { self.handler.on_establish_connection_error(err.to_string()); }
+                                        }
                                         break;
                                     }
                                     Ok(ref bytes) => {
@@ -363,7 +465,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                 } else {
                                     crate::diagnostics::issue("reset");
                                     log::info!("Reset by the peer");
-                                    self.handler.msgbox("error", "Connection Error", "Reset by the peer", "");
+                                    crate::diagnostics::ended("read_eof");
+                                    self.handler.msgbox("error", "Disconnected", "Reset by the peer", "");
                                 }
                                 break;
                             }
@@ -392,7 +495,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         _ = self.timer.tick() => {
                             if last_recv_time.elapsed() >= SEC30 {
                                 crate::diagnostics::issue("timeout");
-                                self.handler.msgbox("error", "Connection Error", "Timeout", "");
+                                crate::diagnostics::ended("read_timeout");
+                                if !self.recover_transport(round, recovery_key.as_deref(), local) {
+                                    self.handler.msgbox("error", "Disconnected", "Timeout", "");
+                                }
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
@@ -523,7 +629,10 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Err(err) => {
                 crate::diagnostics::issue(&err.to_string());
-                self.handler.on_establish_connection_error(err.to_string());
+                if let Some((since, _, _)) = recovery {
+                    crate::diagnostics::recovery(since, "failed");
+                    self.handler.msgbox("error", "Disconnected", &err.to_string(), "");
+                } else { self.handler.on_establish_connection_error(err.to_string()); }
             }
         }
         self.handle_disconnected(round);
@@ -841,6 +950,7 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
+                crate::diagnostics::ended("local_close");
                 crate::diagnostics::cancel_pending();
                 self.send_close_reason(peer, "").await;
                 if peer.is_webrtc() {
@@ -2489,7 +2599,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::CloseReason(c)) => {
                         log::info!("Received CloseReason from the controlled side: {c:?}");
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
-                        self.handler.msgbox("error", "Connection Error", &c, "");
+                        crate::diagnostics::ended("peer_close");
+                        self.handler.msgbox("error", "Disconnected", &c, "");
                         return false;
                     }
                     Some(misc::Union::BackNotification(notification)) => {

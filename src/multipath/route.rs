@@ -175,12 +175,11 @@ impl Route {
         }
     }
 
-    // A TCP direct session keeps its authenticated control socket. No
-    // backup takeover is negotiated in this mode.
+    // TCP can use the same authenticated, sequence-merged backup as a relay.
+    // Only offer a direct candidate when the user enabled P2P.
     pub fn on_tcp(&mut self) {
         self.tcp_primary=true;
         if let Some(policy)=&mut self.policy {
-            policy.backup=false;
             if policy.families==0 { self.policy=None; }
         }
     }
@@ -247,7 +246,7 @@ impl Route {
     }
 
     pub fn attach_control(&mut self, stream: &mut Stream) {
-        if !self.active || self.retiring.is_some() {
+        if !self.active || self.primary_lost || self.retiring.is_some() {
             return;
         }
         let Some(running) = &mut self.running else {
@@ -257,7 +256,7 @@ impl Route {
             return;
         };
         if let (Ok(port), Stream::Tcp(tcp)) = (attach.try_recv(), stream) {
-            if tcp.attach_backup(port) {
+            if tcp.primary_connected() && tcp.is_secured() && tcp.attach_backup(port) {
                 log::info!("media: encrypted control backup armed");
             }
         }
@@ -275,7 +274,7 @@ impl Route {
             self.trial = None;
             self.recheck_at = None;
             crate::diagnostics::backup(super::transport::label(self.family));
-            log::info!("media: continuing on authenticated backup after relay loss");
+            log::info!("media: continuing on authenticated backup after primary loss");
         }
     }
 
@@ -573,6 +572,11 @@ impl Route {
                             let stage = match e.to_string().as_str() {
                                 "media liveness expired" => "silent",
                                 "media path degraded" => "quality",
+                                "recheck expired" => "recheck_timeout",
+                                "frame open deadline" => "frame_open",
+                                "frame write deadline" => "frame_write",
+                                "proof write deadline" => "proof_write",
+                                "backup write deadline" => "backup_write",
                                 "video queue stalled" => "queue",
                                 "media switch not confirmed" => "switch_timeout",
                                 _ if e.is::<tokio::time::error::Elapsed>() => "stream_timeout",
@@ -746,8 +750,11 @@ impl Route {
             } else {
                 self.failures.saturating_add(1)
             };
-            self.retry_at = Some(Instant::now() + reseek::retry(self.failures, false));
-            self.fast_after_key = was_active && job.check.recovery() && self.continue_search
+            // A healthy primary after a quality retirement needs no rapid flip back.
+            let quality_exit = job.check.degraded.load(std::sync::atomic::Ordering::Acquire);
+            let delay = reseek::retry(self.failures, false);
+            self.retry_at = Some(Instant::now() + if quality_exit { delay.max(Duration::from_secs(30)) } else { delay });
+            self.fast_after_key = !quality_exit && was_active && job.check.recovery() && self.continue_search
                 && self.last_fast.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
         }
         if was_active {
@@ -808,10 +815,18 @@ impl Route {
 
     pub fn enqueue_timed(&mut self, msg: &Arc<Message>, ticket: &mut Option<crate::video_timing::Ticket>) -> bool {
         let Some(job) = self.running.as_mut() else { return false; };
-        let Ok(slot) = job.upload.try_reserve() else {
-            crate::diagnostics::media_mark(self.attempt, self.family, "upload_full");
-            return false;
+        let slot = match job.upload.try_reserve() {
+            Ok(slot) => slot,
+            Err(error) => {
+                let stage = match error {
+                    mpsc::error::TrySendError::Full(_) => "upload_full",
+                    mpsc::error::TrySendError::Closed(_) => "upload_closed",
+                };
+                crate::diagnostics::media_mark(self.attempt, self.family, stage);
+                return false;
+            }
         };
+        job.check.frame_pressure(job.upload.capacity() == 0, ticket.as_ref().is_some_and(|t| t.stale()));
         // One accepted video record opens exactly one uni stream (including resets).
         self.stream_floor += 1;
         slot.send((Arc::clone(msg), ticket.take()));

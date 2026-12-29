@@ -109,11 +109,34 @@ enum ConnectionState {
 pub struct ConnectionRoundState {
     round: u32,
     state: ConnectionState,
+    recovery: Option<(u32, Instant, Vec<u8>, std::net::IpAddr)>,
+    last_recovery: Option<Instant>,
+    closed: bool,
 }
 
 impl ConnectionRoundState {
+    pub(crate) fn arm_recovery(&mut self, round: u32, key: &[u8], local: std::net::IpAddr) -> bool {
+        if self.closed || self.round != round || !self.is_connected() || key.is_empty()
+            || self.last_recovery.is_some_and(|t| t.elapsed() < TokioDuration::from_secs(30)) {
+            return false;
+        }
+        let now = Instant::now();
+        self.last_recovery = Some(now);
+        self.recovery = Some((round.wrapping_add(1), now, key.to_vec(), local));
+        true
+    }
+
+    pub(crate) fn take_recovery(&mut self, round: u32) -> Option<(Instant, Vec<u8>, std::net::IpAddr)> {
+        if self.round != round || self.closed { return None; }
+        self.recovery.take().and_then(|(n, started, key, local)| (n == round).then_some((started, key, local)))
+    }
+
+    pub(crate) fn current(&self, round: u32) -> bool {
+        self.round == round && !self.closed
+    }
+
     pub fn new_round(&mut self) -> u32 {
-        self.round += 1;
+        self.round = self.round.wrapping_add(1);
         self.state = ConnectionState::Connecting;
         self.round
     }
@@ -149,6 +172,9 @@ impl Default for ConnectionRoundState {
         Self {
             round: 0,
             state: ConnectionState::Connecting,
+            recovery: None,
+            last_recovery: None,
+            closed: false,
         }
     }
 }
@@ -1321,6 +1347,7 @@ impl<T: InvokeUiSession> Session<T> {
         // 2. If the connection is established, send `Data::Close`.
         // 3. If the connection is disconnected, do nothing.
         let mut connection_round_state_lock = self.connection_round_state.lock().unwrap();
+        if connection_round_state_lock.closed { return; }
         if self.thread.lock().unwrap().is_some() {
             match connection_round_state_lock.state {
                 ConnectionState::Connecting => return,
@@ -1433,6 +1460,7 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn close(&self) {
+        self.connection_round_state.lock().unwrap().closed = true;
         self.send(Data::Close);
     }
 
@@ -2120,4 +2148,27 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[test]
+fn mp72_recovery_is_one_shot_and_cannot_outlive_close() {
+    let mut s = ConnectionRoundState::default();
+    let local = std::net::Ipv4Addr::LOCALHOST.into();
+    let first = s.new_round();
+    assert!(!s.arm_recovery(first, &[1], local));
+    s.set_connected();
+    assert!(!s.arm_recovery(first, &[], local));
+    assert!(s.arm_recovery(first, &[1], local));
+    assert!(!s.arm_recovery(first, &[1], local));
+    let next = s.new_round();
+    assert!(!s.current(first));
+    assert!(s.take_recovery(first).is_none());
+    assert_eq!(s.take_recovery(next).unwrap().1, vec![1]);
+    assert!(s.take_recovery(next).is_none());
+    s.set_connected();
+    assert!(!s.arm_recovery(next, &[1], local));
+    s.last_recovery = None;
+    s.closed = true;
+    assert!(!s.arm_recovery(next, &[1], local));
+    assert!(!s.current(next));
 }

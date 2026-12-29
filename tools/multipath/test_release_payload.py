@@ -62,6 +62,9 @@ class PayloadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'WindowInjection'):
                 validate(self.root, 'windows')
             (self.root / 'WindowInjection.dll').write_bytes(b'x')
+            with self.assertRaisesRegex(ValueError, 'Outdated WindowInjection'):
+                validate(self.root, 'windows')
+            (self.root / 'WindowInjection.dll').write_bytes('按 Ctrl + P 退出'.encode('utf-16le'))
             self.check_payload('windows')
             for extra in ['deviceinstaller64.exe', 'usbmmidd.bat', 'usbmmIdd.sys']:
                 path = self.root / 'usbmmidd_v2' / extra

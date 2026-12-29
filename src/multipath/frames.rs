@@ -154,8 +154,10 @@ pub(super) async fn send(
         }
         pending.before_frame(display, key, &refresh, now, conn.rtt())?;
         if let Some(t)=ticket.as_mut(){t.start(3);}
-        let stream = timeout(STALL, async {
-            let mut stream = conn.open_uni().await?;
+        let deadline = Instant::now() + STALL;
+        let mut stream = timeout_at(deadline, conn.open_uni()).await
+            .map_err(|_| anyhow!("frame open deadline"))??;
+        let stream = timeout_at(deadline, async {
             // The encrypted control copy has priority 8.
             stream.set_priority(if key { 3 } else { 0 })?;
             stream
@@ -165,7 +167,7 @@ pub(super) async fn send(
             stream.finish()?;
             Ok::<_, hbb_common::anyhow::Error>(stream)
         })
-        .await??;
+        .await.map_err(|_| anyhow!("frame write deadline"))??;
         drop(ticket);
         refresh.pressure(now.elapsed(), key);
         if pending.inflight.len() == LIMIT as usize {

@@ -101,6 +101,10 @@ pub struct Ticket {
     path: u32,
 }
 impl Ticket {
+    pub(crate) fn stale(&self) -> bool {
+        self.at.elapsed() >= std::time::Duration::from_millis(120)
+    }
+
     pub fn start(&mut self, path: u32) {
         self.path = path;
         let mut b = self.tx.0.lock().unwrap();

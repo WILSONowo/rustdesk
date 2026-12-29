@@ -128,8 +128,28 @@ struct Report {
     queue_peak: Option<u32>,
 }
 
+#[derive(Clone, Serialize)]
+struct Reason { stage: &'static str, count: u16 }
+
+#[derive(Default, Serialize)]
+struct Recovery {
+    result: &'static str,
+    dials: u8,
+    elapsed_ms: u32,
+    frame_ms: Option<u32>,
+    changed_ms: Option<u32>,
+    #[serde(skip)]
+    offset_ms: u32,
+}
+
 #[derive(Default, Serialize)]
 struct Detail {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    end: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reasons: Vec<Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
     manual: bool,
     requests: u16,
     prompt: Option<u32>,
@@ -264,6 +284,7 @@ pub(crate) struct Frame {
     painted: AtomicU32,
     authenticated: AtomicU32,
     media: Mutex<Vec<MediaMark>>,
+    reasons: Mutex<Vec<Reason>>,
     await_submit: std::sync::atomic::AtomicBool,
     playback: Mutex<Playback>,
     pipeline: Mutex<Samples>,
@@ -441,6 +462,14 @@ impl Frame {
         let mut events = self.media.lock().unwrap();
         if events.len() == 24 { events.remove(0); }
         events.push(MediaMark { attempt, family, stage, ms: elapsed(self.start), value });
+        if matches!(stage, "silent" | "quality" | "queue" | "switch_timeout" | "stream_timeout"
+            | "transport" | "peer_fallback" | "rescue" | "upload_full" | "key_timeout" | "upload_closed"
+            | "recheck_timeout" | "frame_open" | "frame_write" | "proof_write" | "backup_write" | "fallback") {
+            let mut reasons = self.reasons.lock().unwrap();
+            if let Some(entry) = reasons.iter_mut().find(|e| e.stage == stage) {
+                entry.count = entry.count.saturating_add(1);
+            } else { reasons.push(Reason { stage, count: 1 }); }
+        }
         if matches!(stage, "key" | "primary_key") {
             self.await_submit.store(true, Ordering::Release);
         }
@@ -637,6 +666,7 @@ impl Trace {
                 painted: 0.into(),
                 authenticated: 0.into(),
                 media: Default::default(),
+                reasons: Default::default(),
                 await_submit: Default::default(),
                 playback: Mutex::default(),
                 pipeline: Mutex::default(),
@@ -688,6 +718,13 @@ impl Trace {
             }
         }
         r.detail.media = self.frame.media.lock().unwrap().clone();
+        r.detail.reasons = self.frame.reasons.lock().unwrap().clone();
+        if let Some(rec) = r.detail.recovery.as_mut() {
+            if let Some(ms) = r.stages.submitted {
+                rec.frame_ms = Some(ms.saturating_add(rec.offset_ms));
+                rec.result = "submitted";
+            }
+        }
         r.duration_ms = elapsed(self.start).max(1);
         r.detail.authenticated_ms = read(&self.frame.authenticated).filter(|ms| *ms <= r.duration_ms);
         self.last_upload = Instant::now();
@@ -921,6 +958,23 @@ pub(crate) fn backup(label: &str) {
         t.report.fallbacks = old.saturating_add(1);
     });
 }
+pub(crate) fn ended(stage: &'static str) {
+    with(|t| {
+        if t.report.detail.end.is_empty() { t.report.detail.end = stage; }
+    });
+}
+
+pub(crate) fn recovery(since: tokio::time::Instant, stage: &'static str) {
+    with(|t| {
+        let rec = t.report.detail.recovery.get_or_insert_with(Recovery::default);
+        rec.elapsed_ms = since.elapsed().as_millis().min(60000) as u32;
+        rec.offset_ms = rec.elapsed_ms.saturating_sub(elapsed(t.start));
+        if stage == "changed" { rec.changed_ms.get_or_insert(rec.elapsed_ms); }
+        else { rec.result = stage; }
+        if stage == "dial" { rec.dials = rec.dials.saturating_add(1); }
+    });
+}
+
 pub(crate) fn issue(error: &str) {
     with(|t| {
         let err = error

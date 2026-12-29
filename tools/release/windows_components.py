@@ -14,9 +14,26 @@ if (sp.check_output(["git", "rev-parse", "HEAD"], cwd=source).decode().strip() !
         sp.check_output(["git", "status", "--porcelain"], cwd=source)):
     raise SystemExit("Use a clean RustDeskTempTopMostWindow checkout at " + rev)
 src = source / "WindowInjection"
-objects = [src / (name + ".cpp") for name in ("dllmain", "img", "bitmap_loader", "pch")]
+# Replace only the pinned bitmap renderer in a separate translation unit.
+cpp = (src / "dllmain.cpp").read_text(encoding="utf-8-sig")
+for start, end in [
+    ("const TCHAR* DefaultBmpPath", "constexpr UINT WM_RUSTDESK_REFRESH_WINDOWS"),
+    ("// TODO: Read the register table", "BOOL IsWindowsVersionOrGreater("),
+    ("void ShowBitmapLoaderErrorMsg", "HWND CreateWin("),
+    ("#ifdef WINDOWINJECTION_EXPORTS\n\tauto initRes", "#ifdef WINDOWINJECTION_EXPORTS\n\tg_zbid"),
+    ("void OnPaintGdi(HWND", "#ifdef WINDOWINJECTION_EXPORTS\n\n// https://docs.microsoft.com"),
+]:
+    pos = cpp.index(start)
+    cpp = cpp[:pos] + cpp[cpp.index(end, pos):]
+cpp = cpp.replace('#include "./img.h"\n#include "./bitmap_loader.h"', '#include "privacy_screen.h"')
+cpp = cpp.replace("case WM_PAINT:", "case WM_DPICHANGED:\n\t\tInvalidateRect(hwnd, nullptr, FALSE);\n\t\tbreak;\n\tcase WM_PAINT:")
+cpp = cpp.replace("// paint a pretty picture", "").replace("// OnPaintGdi(hwnd, hdc);", "")
+cpp = cpp.replace("OnPaintGdiPlus(hwnd, hdc);", "privacy::paintWindow(hwnd, hdc);")
+unit = root / "privacy_window.cpp"
+unit.write_bytes(cpp.encode())
+objects = [unit, src / "pch.cpp"]
 flags = "/nologo /MT /O2 /EHsc /LD /DUNICODE /D_UNICODE /DNDEBUG /DWINDOWINJECTION_EXPORTS /D_WINDOWS /D_USRDLL"
-sp.run(["cl.exe", *flags.split(), *objects, "/link", "/OUT:" + str(payload / "WindowInjection.dll"),
+sp.run(["cl.exe", *flags.split(), "/utf-8", "/I" + str(src), "/I" + str(Path(__file__).resolve().parent), *objects, "/link", "/OUT:" + str(payload / "WindowInjection.dll"),
         "/Brepro", "user32.lib", "gdi32.lib", "shell32.lib", "ole32.lib", "advapi32.lib"], check=True, cwd=root)
 
 for name, expected in [

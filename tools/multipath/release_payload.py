@@ -110,6 +110,8 @@ def validate(root, system):
             if key.casefold() in names or not path.is_file():
                 raise ValueError('Duplicate or non-regular file')
             names.add(key.casefold())
+            if windows and key == 'WindowInjection.dll' and '按 Ctrl + P 退出'.encode('utf-16le') not in path.read_bytes():
+                raise ValueError('Outdated WindowInjection.dll')
             if windows and key in AMYUNI:
                 if path.stat().st_size > 1024 * 1024 or hashlib.sha256(path.read_bytes()).hexdigest() != AMYUNI[key]:
                     raise ValueError(f'Invalid Amyuni package file: {key}')

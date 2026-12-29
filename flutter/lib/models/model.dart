@@ -987,6 +987,8 @@ class FfiModel with ChangeNotifier {
         });
       }
     } else if (type == 'restarting-show') {
+      if (parent.target?.closed != false) return;
+      _timer?.cancel();
       _restartReconnectDelayTimer?.cancel();
       _restartReconnectDelayTimer = null;
       reconnect(dialogManager, sessionId, false);

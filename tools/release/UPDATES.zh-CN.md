@@ -1,3 +1,7 @@
+## 1.1.3 起的正式发布
+
+在干净的客户端 Release 附件目录生成 SHA256SUMS，再运行 rev_feed.py build。工具将同一份签名 latest.json 写入分发和附件目录，更新 SHA256SUMS。正式 rev-X.Y.Z 发布前核对草稿中的清单、七包、源码、许可及校验表，公开后设为 latest。不要替换同版本资产。客户端继续使用 v1 签名及原有站点路径。
+
 # RustDeskRev 客户端更新
 
 ## 用户体验

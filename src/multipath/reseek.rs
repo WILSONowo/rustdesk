@@ -13,6 +13,8 @@ pub(super) struct Check {
     pub reference: Option<Arc<AtomicU32>>,
     permitted: Arc<AtomicBool>,
     recovery: Arc<AtomicBool>,
+    pub degraded: Arc<AtomicBool>,
+    pressure: Arc<AtomicU32>,
     pub primary_lost: Arc<AtomicBool>,
     pub timing: Option<Arc<crate::diagnostics::Frame>>,
 }
@@ -24,6 +26,16 @@ impl Check {
             reference: Some(self.rtt_ms.clone()),
             ..Default::default()
         }
+    }
+
+    pub fn frame_pressure(&self, full: bool, stale: bool) {
+        if full || stale {
+            self.pressure.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn pressured(&self) -> bool {
+        self.pressure.swap(0, Ordering::Relaxed) >= 2
     }
 
     pub fn enable_recovery(&self, yes: bool) {

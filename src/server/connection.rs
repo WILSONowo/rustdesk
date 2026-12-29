@@ -826,10 +826,28 @@ impl Connection<'_> {
 
         let mut manual_disconnect = false;
         let mut video_turn = false;
+        let mut primary_video = None;
+        let mut need_key = 0u64;
+        let mut on_media = 0u64;
+        let mut last_refresh = None;
+        let mut fallback = false;
+        let mut was_media = false;
+        let writable = Arc::new(tokio::sync::Notify::new());
         loop {
             // Give queued control a turn between pictures without starving
             // video when audio or file transfers are continuous.
-            let admit_video = video_turn || rx.is_empty() || conn.media.active();
+            conn.media.observe_primary(conn.stream);
+            let active = conn.media.active();
+            if was_media && !active {
+                fallback = true;
+                need_key |= std::mem::take(&mut on_media);
+                last_refresh = Some(Instant::now());
+            }
+            if active { need_key = 0; fallback = false; }
+            was_media = active;
+            let pending = matches!(&*conn.stream, Stream::Tcp(tcp) if tcp.desktop_pending());
+            if !pending { drop(primary_video.take()); }
+            let admit_video = active || (!pending && (video_turn || rx.is_empty()));
             let slot = conn.media.wait_for_upload();
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -1148,10 +1166,17 @@ impl Connection<'_> {
                         _ => {}
                     }
                 },
+                _ = writable.notified(), if pending => continue,
                 res = conn.stream.next() => {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
+                                let stage = if err.to_string() == "desktop write timeout" {
+                                    if primary_video.is_some() { "video_timeout" } else { "control_timeout" }
+                                } else if err.kind() == std::io::ErrorKind::ConnectionReset {
+                                    "read_reset"
+                                } else { "read_error" };
+                                crate::diagnostics::ended(stage);
                                 conn.on_close(&err.to_string(), true).await;
                                 break;
                             },
@@ -1173,6 +1198,7 @@ impl Connection<'_> {
                             }
                         }
                     } else {
+                        crate::diagnostics::ended("read_eof");
                         conn.on_close("Reset by the peer", true).await;
                         break;
                     }
@@ -1205,6 +1231,10 @@ impl Connection<'_> {
                 }
                 crate::multipath::Event::Send(msg) = conn.media.next() => {
                     if let Err(err) = conn.stream.send(&msg).await {
+                        crate::diagnostics::ended(if matches!(msg.media_route().kind.enum_value(),
+                            Ok(media_route::Kind::FALLBACK | media_route::Kind::RESCUE)) {
+                            "fallback_write"
+                        } else { "route_write" });
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
@@ -1232,6 +1262,9 @@ impl Connection<'_> {
                         }
                     }
                     if conn.media.active() && matches!(&value.union, Some(message::Union::VideoFrame(_))) {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            if (0..64).contains(&vf.display) { on_media |= 1u64 << vf.display; }
+                        }
                         if conn.media.enqueue_timed(&value, &mut ticket) {
                             if let Some(display) = conn.media.take_refresh() {
                                 conn.refresh_video_display(Some(display));
@@ -1239,13 +1272,55 @@ impl Connection<'_> {
                             continue;
                         }
                         if let Err(err) = conn.stream.send(&conn.media.abort()).await {
+                            crate::diagnostics::ended("fallback_write");
                             conn.on_close(&err.to_string(), true).await;
                             break;
                         }
                         conn.refresh_video_display(None);
+                        // The rejected delta belongs to the old stream.
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            if (0..64).contains(&vf.display) { need_key |= 1u64 << vf.display; }
+                            if conn.video_ack_required {
+                                video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                            }
+                        }
+                        continue;
                     }
                     if let Some(t) = &mut ticket { t.start(1); }
+                    if fallback {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            if (0..64).contains(&vf.display) {
+                                let bit = 1u64 << vf.display;
+                                if crate::video_timing::starts_group(vf) {
+                                    need_key &= !bit;
+                                } else if instant.elapsed() >= Duration::from_millis(240) || need_key & bit != 0 {
+                                    let first = need_key & bit == 0;
+                                    need_key |= bit;
+                                    if first || last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_millis(750)) {
+                                        conn.refresh_video_display(Some(vf.display as usize));
+                                        last_refresh = Some(Instant::now());
+                                    }
+                                    if conn.video_ack_required {
+                                        video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                                    }
+                                    continue;
+                                }
+                            }
+                            if let Stream::Tcp(tcp) = &mut *conn.stream {
+                                match tcp.queue_desktop(value.as_ref(), &writable) {
+                                    Ok(true) => { primary_video = ticket; continue; }
+                                    Ok(false) => {}
+                                    Err(err) => {
+                                        crate::diagnostics::ended("video_write");
+                                        conn.on_close(&err.to_string(), true).await;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
+                        crate::diagnostics::ended("video_write");
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
@@ -1307,7 +1382,21 @@ impl Connection<'_> {
                     }
 
                     let msg: &Message = &msg;
+                    if pending {
+                        if let Stream::Tcp(tcp) = &mut *conn.stream {
+                            match tcp.queue_desktop(msg, &writable) {
+                                Ok(true) => continue,
+                                Ok(false) => {}
+                                Err(err) => {
+                                    crate::diagnostics::ended("control_write");
+                                    conn.on_close(&err.to_string(), true).await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     if let Err(err) = conn.stream.send(msg).await {
+                        crate::diagnostics::ended("control_write");
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }

@@ -66,6 +66,8 @@ def build(src, out, notes):
         if name in sums:
             raise ValueError("duplicate checksum")
         sums[name] = digest
+    if "latest.json" in sums or (src / "latest.json").exists():
+        raise ValueError("start with an unsealed release directory")
     changes = notes.read_text(encoding="utf8").strip()
     if not changes or len(changes.encode()) > 8192:
         raise ValueError("provide release notes of 1-8192 bytes")
@@ -103,6 +105,12 @@ def build(src, out, notes):
     if len(data) > 65536:
         raise ValueError("metadata too large")
     (out / "latest.json").write_bytes(data)
+    # Publish the exact signed envelope with the same seven release assets.
+    with (src / "latest.json").open("xb") as target:
+        target.write(data)
+    sums["latest.json"] = hashlib.sha256(data).hexdigest()
+    (src / "SHA256SUMS").write_bytes("".join(
+        f"{sums[name]}  {name}\n" for name in sorted(sums)).encode())
     print("Verified and signed", v, len(artifacts), "packages")
 
 

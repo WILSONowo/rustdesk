@@ -167,7 +167,7 @@ async fn read_proof(proof: &mut Option<Proof<'_>>, token: &mut [u8; 4], used: &m
 
 async fn send_proof(proof: &mut Option<Proof<'_>>, round: u32) -> ResultType<()> {
     if let Some((tx, _)) = proof {
-        tokio::time::timeout(Duration::from_millis(100), tx.write_all(&round.to_be_bytes())).await??;
+        tokio::time::timeout(Duration::from_millis(100), tx.write_all(&round.to_be_bytes())).await.map_err(|_| anyhow!("proof write deadline"))??;
     }
     Ok(())
 }
@@ -265,10 +265,19 @@ pub(super) async fn monitor(
                     // even when QUIC is fast. PREPARE/READY still need the primary.
                     let primary = relay.take().or_else(|| (!decision.selected).then(|| sent.elapsed()));
                     check.record(direct);
-                    let baseline = check.baseline(primary, decision.selected);
+                    let mut baseline = check.baseline(primary, decision.selected);
+                    let pressure = check.pressured();
+                    if decision.selected {
+                        if check.primary_lost.load(std::sync::atomic::Ordering::Acquire) {
+                            baseline = None;
+                        } else if !pressure {
+                            // A few ms of extra RTT need not interrupt a healthy picture.
+                            baseline = baseline.map(|rtt| rtt + Duration::from_millis(16));
+                        }
+                    }
                     let sample = direct.take();
                     if rescuable && (ready || recheck.since.is_some()) {
-                        ensure!(recheck.since.is_none_or(|t| t.elapsed() < DEAD * 2), "media path degraded");
+                        ensure!(recheck.since.is_none_or(|t| t.elapsed() < DEAD * 2), "recheck expired");
                         if sample.is_none() && outstanding.is_none_or(|(_, t): (u32, Instant)| t.elapsed() >= PERIOD * 2) {
                             send_proof(&mut proof, round).await?;
                             outstanding = Some((round, Instant::now()));
@@ -287,7 +296,12 @@ pub(super) async fn monitor(
                                 prepared = Some(Instant::now());
                                 tx.try_send(signal(Kind::PREPARE, attempt, family))?;
                             }
-                            Action::Retire => bail!("media path degraded"),
+                            Action::Retire => {
+                                if sample.is_some() {
+                                    check.degraded.store(true, std::sync::atomic::Ordering::Release);
+                                }
+                                bail!("media path degraded")
+                            },
                             Action::Wait => {}
                         }
                     }
