@@ -1,4 +1,4 @@
-# RustDeskRev 1.1.2 构建与复核
+# RustDeskRev 1.1.3 构建与复核
 
 在独立构建目录中，先从 Cargo.lock 对应的 hwcodec 源码修订 ec38ebaf2454269d4c5668a57e3813c6e5541be7 准备解码输出补丁。在平台 Cargo 配置就位后、首次编译前执行 python tools/release/prepare_hwcodec.py <hwcodec 源码目录>。保留生成的 .cargo/config.toml 路径覆盖，勿改全局缓存。
 
@@ -120,24 +120,24 @@ mkdir -p "$jni"
 cp target/aarch64-linux-android/release/liblibrustdesk.so "$jni/librustdesk.so"
 cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$jni/"
 cd flutter
-flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.1.2 --build-number=98
+flutter build apk --no-pub --release --target-platform android-arm64 --split-per-abi --build-name=1.1.3 --build-number=99
 apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 python3 ../tools/multipath/release_payload.py apk "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 ~~~
 
-用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.1.2+98，按 ABI 拆分后的 ARM64 versionCode 为 2098，包名为 top.nekoarc.rustdesk.rev。
+用于交付的证书 SHA-256 为 `2a35dd321cef278da0128db8d38f9b5638a3457a4de9cff09741eeae25f7be09`。这只是公开指纹。源码版本 1.1.3+99，按 ABI 拆分后的 ARM64 versionCode 为 2099，包名为 top.nekoarc.rustdesk.rev。
 
 ## Windows x64
 
-在编译原生库前指定一次 `SOURCE_DATE_EPOCH`，EXE 与 MSI 打包时必须沿用同一值。本地测试构建使用 `1798467400`，对应 `2026-12-28T14:16:40Z`。新构建可用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()` 取值并记录。打包脚本会检查 DLL 中的时间，缺失或不一致会终止打包。
+在编译原生库前指定一次 `SOURCE_DATE_EPOCH`，EXE 与 MSI 打包时必须沿用同一值。本地测试构建使用 `1798560000`，对应 `2026-12-29T16:00:00Z`。新构建可用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()` 取值并记录。打包脚本会检查 DLL 中的时间，缺失或不一致会终止打包。
 
 标准环境可用带 C++ 桌面开发负载的 Visual Studio、x64 MSVC、Windows SDK、ATL、LLVM/libclang、NASM、Ninja、Flutter、Rust MSVC 和已引导的 vcpkg。配置 VCPKG_ROOT、LIBCLANG_PATH 与 PATH。在开发者 PowerShell 中进入独立的 client 目录后执行。确保 Flutter 插件链接可创建。
 
 ~~~powershell
 $env:RUSTUP_TOOLCHAIN = '1.90.0-x86_64-pc-windows-msvc'
-$env:SOURCE_DATE_EPOCH = '1798467400'
+$env:SOURCE_DATE_EPOCH = '1798560000'
 $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
 $env:VCPKG_HOST_TRIPLET = 'x64-windows-static'
@@ -168,7 +168,7 @@ python -B tools/multipath/stage_amyuni.py usbmmidd_v2.zip "$env:WIN_STAGE"
 
 在独立构建目录中运行 Windows 打包。WIN_STAGE 指向当前发行的程序文件，包含 DLL、Flutter data、虚拟显示组件及许可文件。先校验载荷，再由 libs/portable 生成 EXE。打包需要 Python 的 brotli 模块。Windows 安装、覆盖、卸载及服务恢复使用上游 1.5.5 流程。Setup 保留 Rev 的文件名、产品身份和更新签名。自解压器的生成文件位于 libs/portable。
 
-MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。编译时在独立源目录使用相对文件名，避免 __FILE__ 把本机路径写入安装动作 DLL。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.1.2.0，应用版本 1.1.2。
+MSI 使用 res/msi 项目的 WiX 4.0.5 及其原有 CustomActions。编译时在独立源目录使用相对文件名，避免 __FILE__ 把本机路径写入安装动作 DLL。通过 Visual Studio 2022 的 x64 开发环境还原 res/msi/msi.sln 的 NuGet 依赖并编译 Release x64 的 CustomActions.vcxproj，或使用同版本 MSVC、Windows SDK、DUtil、WcaUtil 编译该项目列出的八个 C++ 文件。ACTIONS 指向编译出的 CustomActions.dll。WIX_DIR 下以小写包名分别解压 NuGet 的 wix、WixToolset.Firewall.wixext、WixToolset.UI.wixext、WixToolset.Util.wixext 和 WixToolset.Netfx.wixext 4.0.5。需要 .NET 6 运行时。打包脚本在临时副本运行上游 preprocess.py，再调用 WiX。MSI 保留 Rev 原 UpgradeCode，内部产品版本 2.1.3.0，应用版本 1.1.3。
 
 ~~~powershell
 python -B tools/release/package.py "$env:WIN_STAGE" dist

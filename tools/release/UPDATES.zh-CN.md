@@ -31,12 +31,12 @@ Linux 和 Android 沿用上游 RustDesk 1.5.5 的[桌面下载入口](https://gi
 将本次常规 Setup、MSI、便携 ZIP、DEB、RPM、AppImage 和签名 APK 集中到同一目录，核查来源、包内版本及签名。由可信构建过程提供对应的 SHA256SUMS。写好纯文本更新日志，最多 8192 字节。从客户端根目录运行以下命令，输出目录应为新目录。
 
 ```powershell
-python tools/release/rev_feed.py build dist/1.1.2 feed/1.1.2 --notes changes.txt
-$env:REV_VERIFY_FEED = (Resolve-Path feed/1.1.2/latest.json).Path
+python tools/release/rev_feed.py build dist/1.1.3 feed/1.1.3 --notes changes.txt
+$env:REV_VERIFY_FEED = (Resolve-Path feed/1.1.3/latest.json).Path
 cargo test --locked --release --lib --features flutter,hwcodec,vram verify_release_before_publishing -- --ignored
 ```
 
-发布工具先复核各安装包摘要和 Setup 文件版本，再对含版本、下载地址、大小、摘要和更新日志的清单签名。私钥单独保管。仅将验证完成的目录交给 API。服务器配置见 API 仓库 `deploy/UPDATES.zh-CN.md`。
+发布工具先复核各安装包摘要和 Setup 文件版本，再对含版本、下载地址、大小、摘要和更新日志的清单签名。私钥单独保管。将签名清单与七个安装包一起上传至正式发布页。分发服务验证全部附件后切换版本。服务器配置见 API 仓库 `deploy/UPDATES.zh-CN.md`。
 
 ## 升级验证
 
