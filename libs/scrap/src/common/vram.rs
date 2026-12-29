@@ -163,37 +163,6 @@ impl EncoderApi for VRamEncoder {
         true
     }
 
-    fn game_backend(&self) -> u32 {
-        if !cfg!(windows) || self.ctx.f.driver != Driver::FFMPEG || self.ctx.f.data_format != DataFormat::H264 {
-            return 0;
-        }
-        match &self.ctx.f.vendor {
-            Driver::MFX => 2,
-            Driver::NV => 7,
-            Driver::AMF => 8,
-            _ => 0,
-        }
-    }
-
-    fn set_game_rate(&mut self, kbps: u32) -> ResultType<()> {
-        if self.game_backend() == 0 || !(1000..=32000).contains(&kbps)
-            || kbps.checked_mul(1000).is_none() {
-            bail!("unsupported game bitrate");
-        }
-        if self.ctx.d.framerate != 60 {
-            // Only entering the profile changes the nominal clock. Build before swapping.
-            let mut ctx = self.ctx.clone();
-            ctx.d.framerate = 60;
-            ctx.d.kbitrate = kbps as _;
-            self.encoder = Encoder::new(ctx.clone()).map_err(|_| anyhow!("game encoder init"))?;
-            self.ctx = ctx;
-        } else {
-            self.encoder.set_bitrate(kbps as _).map_err(|_| anyhow!("game rate rejected"))?;
-        }
-        self.bitrate = kbps;
-        Ok(())
-    }
-
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let bitrate = Self::bitrate(
             self.ctx.f.data_format,
@@ -202,13 +171,7 @@ impl EncoderApi for VRamEncoder {
             ratio,
         );
         if bitrate > 0 {
-            if self.ctx.d.framerate == 60 {
-                let mut ctx = self.ctx.clone();
-                ctx.d.framerate = 30;
-                ctx.d.kbitrate = bitrate as _;
-                self.encoder = Encoder::new(ctx.clone()).map_err(|_| anyhow!("office encoder init"))?;
-                self.ctx = ctx;
-            } else {
+            if bitrate != self.bitrate {
                 self.encoder.set_bitrate(bitrate as _).map_err(|_| anyhow!("rate rejected"))?;
             }
             self.bitrate = bitrate;

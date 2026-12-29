@@ -71,11 +71,6 @@ pub trait EncoderApi {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
-    /// Verified low-delay CBR combinations only. Zero keeps the office path.
-    fn game_backend(&self) -> u32 { 0 }
-    fn set_game_rate(&mut self, _kbps: u32) -> ResultType<()> {
-        Err(hbb_common::anyhow::anyhow!("unsupported game rate control"))
-    }
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;
@@ -654,21 +649,21 @@ impl Decoder {
         match frame {
             video_frame::Union::Vp8s(vp8s) => {
                 if let Some(vp8) = &mut self.vp8 {
-                    Decoder::handle_vpxs_video_frame(vp8, vp8s, rgb, chroma)
+                    Decoder::handle_vpxs_video_frame(vp8, vp8s, rgb, chroma, self.skip_rgb, &mut self.rgb_deferred, &mut self.conversion)
                 } else {
                     bail!("vp8 decoder not available");
                 }
             }
             video_frame::Union::Vp9s(vp9s) => {
                 if let Some(vp9) = &mut self.vp9 {
-                    Decoder::handle_vpxs_video_frame(vp9, vp9s, rgb, chroma)
+                    Decoder::handle_vpxs_video_frame(vp9, vp9s, rgb, chroma, self.skip_rgb, &mut self.rgb_deferred, &mut self.conversion)
                 } else {
                     bail!("vp9 decoder not available");
                 }
             }
             video_frame::Union::Av1s(av1s) => {
                 if let Some(av1) = &mut self.av1 {
-                    Decoder::handle_av1s_video_frame(av1, av1s, rgb, chroma)
+                    Decoder::handle_av1s_video_frame(av1, av1s, rgb, chroma, self.skip_rgb, &mut self.rgb_deferred, &mut self.conversion)
                 } else {
                     bail!("av1 decoder not available");
                 }
@@ -731,6 +726,9 @@ impl Decoder {
         vpxs: &EncodedVideoFrames,
         rgb: &mut ImageRgb,
         chroma: &mut Option<Chroma>,
+        skip: bool,
+        deferred: &mut bool,
+        conversion: &mut Option<std::time::Duration>,
     ) -> ResultType<bool> {
         let mut last_frame = vpxcodec::Image::new();
         for vpx in vpxs.frames.iter() {
@@ -747,7 +745,13 @@ impl Decoder {
             Ok(false)
         } else {
             *chroma = Some(last_frame.chroma());
-            last_frame.to(rgb);
+            if skip {
+                *deferred = true;
+            } else {
+                let start = std::time::Instant::now();
+                last_frame.to(rgb);
+                *conversion = Some(start.elapsed());
+            }
             Ok(true)
         }
     }
@@ -758,6 +762,9 @@ impl Decoder {
         av1s: &EncodedVideoFrames,
         rgb: &mut ImageRgb,
         chroma: &mut Option<Chroma>,
+        skip: bool,
+        deferred: &mut bool,
+        conversion: &mut Option<std::time::Duration>,
     ) -> ResultType<bool> {
         let mut last_frame = aom::Image::new();
         for av1 in av1s.frames.iter() {
@@ -774,7 +781,13 @@ impl Decoder {
             Ok(false)
         } else {
             *chroma = Some(last_frame.chroma());
-            last_frame.to(rgb);
+            if skip {
+                *deferred = true;
+            } else {
+                let start = std::time::Instant::now();
+                last_frame.to(rgb);
+                *conversion = Some(start.elapsed());
+            }
             Ok(true)
         }
     }
@@ -792,8 +805,16 @@ impl Decoder {
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
+            #[cfg(rev_decoder_output)]
+            if skip_rgb {
+                decoder.decode_reference(&h264.data)?;
+                *deferred = true;
+                ret = true;
+                continue;
+            }
             let images = decoder.decode(&h264.data)?;
             if images.is_empty() { continue; }
+            #[cfg(not(rev_decoder_output))]
             if skip_rgb {
                 *deferred = true;
                 ret = true;

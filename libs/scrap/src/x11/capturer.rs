@@ -10,7 +10,7 @@ pub struct Capturer {
     buffer: *const u8,
 
     size: usize,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    previous: Option<usize>,
 }
 
 impl Capturer {
@@ -19,17 +19,15 @@ impl Capturer {
 
         let pixel_width = display.pixfmt().bytes_per_pixel();
         let rect = display.rect();
-        let size = (rect.w as usize) * (rect.h as usize) * pixel_width;
-
-        // Create a shared memory segment.
-
+        // X11 scanlines are padded to 32 bits. Alternate complete images in
+        // the segment so checking for changes needs no full-frame copy.
+        let stride = (rect.w as usize * pixel_width).next_multiple_of(4);
+        let size = stride * rect.h as usize;
+        if size == 0 || size > u32::MAX as usize / 2 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let shmid = unsafe {
-            libc::shmget(
-                libc::IPC_PRIVATE,
-                size,
-                // Everyone can do anything.
-                libc::IPC_CREAT | 0o777,
-            )
+            libc::shmget(libc::IPC_PRIVATE, size * 2, libc::IPC_CREAT | 0o600)
         };
 
         if shmid == -1 {
@@ -41,7 +39,9 @@ impl Capturer {
         let buffer = unsafe { libc::shmat(shmid, ptr::null(), libc::SHM_RDONLY) } as *mut u8;
 
         if buffer as isize == -1 {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            unsafe { libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut()); }
+            return Err(err);
         }
 
         // Attach the segment to XCB.
@@ -63,7 +63,7 @@ impl Capturer {
             xcbid,
             buffer,
             size,
-            saved_raw_data: Vec::new(),
+            previous: None,
         };
         Ok(c)
     }
@@ -72,7 +72,7 @@ impl Capturer {
         &self.display
     }
 
-    fn get_image(&self) {
+    fn get_image(&self, offset: usize) -> io::Result<()> {
         let rect = self.display.rect();
         unsafe {
             let request = xcb_shm_get_image_unchecked(
@@ -85,18 +85,31 @@ impl Capturer {
                 !0,
                 XCB_IMAGE_FORMAT_Z_PIXMAP,
                 self.xcbid,
-                0,
+                offset as u32,
             );
             let response =
                 xcb_shm_get_image_reply(self.display.server().raw(), request, ptr::null_mut());
+            if response.is_null() {
+                return Err(io::ErrorKind::Other.into());
+            }
+            let size = (*response).size as usize;
             libc::free(response as *mut _);
+            if size != self.size { return Err(io::ErrorKind::InvalidData.into()); }
+            Ok(())
         }
     }
 
     pub fn frame<'b>(&'b mut self) -> std::io::Result<&'b [u8]> {
-        self.get_image();
-        let result = unsafe { slice::from_raw_parts(self.buffer, self.size) };
-        crate::would_block_if_equal(&mut self.saved_raw_data, result)?;
+        let offset = if self.previous == Some(0) { self.size } else { 0 };
+        self.get_image(offset)?;
+        // The reply above completes the write. The returned borrow pins this
+        // capturer until the caller has finished converting the picture.
+        let result = unsafe { slice::from_raw_parts(self.buffer.add(offset), self.size) };
+        if let Some(old) = self.previous {
+            let prev = unsafe { slice::from_raw_parts(self.buffer.add(old), self.size) };
+            if result == prev { return Err(io::ErrorKind::WouldBlock.into()); }
+        }
+        self.previous = Some(offset);
         Ok(result)
     }
 }

@@ -161,7 +161,7 @@ mod pa_impl {
             }
 
             #[cfg(target_os = "android")]
-            if scrap::android::ffi::get_audio_raw(&mut android_data, &mut vec![]).is_some() {
+            if scrap::android::ffi::get_audio_raw(&mut android_data).is_some() {
                 // Keep `android_data` as the reusable receive buffer: overwriting it with
                 // an exact-capacity aligned buffer only made the next `get_audio_raw`
                 // reallocate it, which dropped the alignment again.

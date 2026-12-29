@@ -173,36 +173,6 @@ impl EncoderApi for HwRamEncoder {
         false
     }
 
-    fn game_backend(&self) -> u32 {
-        match self.config.name.as_str() {
-            "h264_qsv" if cfg!(windows) => 1,
-            "h264_nvenc" if cfg!(any(windows, target_os = "linux")) => 3,
-            "h264_amf" if cfg!(windows) => 4,
-            "h264_vaapi" if cfg!(target_os = "linux") => 5,
-            "h264_mediacodec" if cfg!(target_os = "android") => 6,
-            _ => 0,
-        }
-    }
-
-    fn set_game_rate(&mut self, kbps: u32) -> ResultType<()> {
-        if self.game_backend() == 0 || !(1000..=32000).contains(&kbps)
-            || kbps.checked_mul(1000).is_none() {
-            bail!("unsupported game bitrate");
-        }
-        if self.encoder.ctx.fps != 60 {
-            // Only entering the profile changes the nominal clock. Build before swapping.
-            let mut ctx = self.encoder.ctx.clone();
-            ctx.fps = 60;
-            ctx.kbs = kbps as _;
-            self.encoder = Encoder::new(ctx.clone()).map_err(|_| anyhow!("game encoder init"))?;
-
-        } else {
-            self.encoder.set_bitrate(kbps as _).map_err(|_| anyhow!("game rate rejected"))?;
-        }
-        self.bitrate = kbps;
-        Ok(())
-    }
-
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let mut bitrate = Self::bitrate(
             &self.config.name,
@@ -212,12 +182,7 @@ impl EncoderApi for HwRamEncoder {
         );
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
-            if self.encoder.ctx.fps == 60 {
-                let mut ctx = self.encoder.ctx.clone();
-                ctx.fps = 30;
-                ctx.kbs = bitrate as _;
-                self.encoder = Encoder::new(ctx).map_err(|_| anyhow!("office encoder init"))?;
-            } else {
+            if bitrate != self.bitrate {
                 self.encoder.set_bitrate(bitrate as _).map_err(|_| anyhow!("rate rejected"))?;
             }
             self.bitrate = bitrate;
@@ -404,6 +369,11 @@ impl HwRamDecoder {
             }
         }
     }
+    #[cfg(rev_decoder_output)]
+    pub fn decode_reference(&mut self, data: &[u8]) -> ResultType<()> {
+        self.decoder.decode_reference(data).map_err(|e| anyhow!(e))
+    }
+
     pub fn decode<'a>(&'a mut self, data: &[u8]) -> ResultType<Vec<HwRamDecoderImage<'a>>> {
         match self.decoder.decode(data) {
             Ok(v) => Ok(v.iter().map(|f| HwRamDecoderImage { frame: f }).collect()),

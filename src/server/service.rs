@@ -42,7 +42,7 @@ pub struct ServiceTmpl<T: Subscriber + From<ConnInner>>(Arc<RwLock<ServiceInner<
 pub struct ServiceSwap<T: Subscriber + From<ConnInner>>(ServiceTmpl<T>);
 pub type GenericService = ServiceTmpl<ConnInner>;
 impl ServiceTmpl<ConnInner> {
-    pub(super) fn single_native_sender(&self) -> Option<crate::gaming::Tx> {
+    pub(super) fn single_native_sender(&self) -> Option<crate::video_timing::Tx> {
         let service = self.0.read().unwrap();
         if service.subscribes.len() != 1 || !service.new_subscribes.is_empty() {
             return None;

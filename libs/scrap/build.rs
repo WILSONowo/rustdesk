@@ -240,6 +240,12 @@ fn ffmpeg() {
 */
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(rev_decoder_output)");
+    let decoder = "../../.cache/hwcodec-output/src/ffmpeg_ram/decode.rs";
+    if std::path::Path::new(decoder).is_file() {
+        println!("cargo:rustc-cfg=rev_decoder_output");
+        println!("cargo:rerun-if-changed={decoder}");
+    }
     // in this crate, these are also valid configurations
     println!("cargo:rustc-check-cfg=cfg(dxgi,quartz,x11)");
     println!("cargo:rerun-if-env-changed=VCPKG_ROOT");

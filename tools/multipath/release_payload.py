@@ -20,6 +20,30 @@ AMYUNI = {
 }
 
 
+# x64 printer driver v4-1.4 and adapter, pinned by the upstream build.
+PRINTER = {
+    'printer_driver_adapter.dll': '2cdd63db0078ab1e3eec260897099545dc39df894a26c6d6badac11d18e99be7',
+    'drivers/RustDeskPrinterDriver/RustDeskPrinterDriver-manifest.ini': 'c8f6f96e7a3d2e09703ab8a33271d534903c5c3c8b04049f0e8fe58c9107f6af',
+    'drivers/RustDeskPrinterDriver/rustdeskprinterdriver.cat': 'bde22161590885d54155e133c6bb5d8b3cfe86d6a98d4acebd298559a0dacdda',
+    'drivers/RustDeskPrinterDriver/RustDeskPrinterDriver.gpd': 'ed48709c194f3d32603c99af0607b566639f0bb198d721a3e43af29ad76630f6',
+    'drivers/RustDeskPrinterDriver/RustDeskPrinterDriver.inf': '0fa8a0ed1a2de622386c0dacf024217489a0f158acdb21cb71b8d5736f25692d',
+    'drivers/RustDeskPrinterDriver/RustDeskPrinterDriverRenderFilter-PipelineConfig.xml': '435a7f4cf6e2fb449ac34d5b15bca7d77cf7f837752a3389c5d90266f7287d54',
+    'drivers/RustDeskPrinterDriver/RustDeskPrinterDriverRenderFilter.dll': '43ede110ffb779ec6f28339a11945414696ce55253f7826d5dbb64e9633506cd',
+}
+
+
+def validate_apk(path):
+    from zipfile import ZipFile
+    with ZipFile(path) as apk:
+        for name in ('libapp.so', 'libflutter.so', 'librustdesk.so', 'libc++_shared.so'):
+            with apk.open('lib/arm64-v8a/' + name) as lib:
+                if lib.read(4) != b'\x7fELF':
+                    raise ValueError(f'Invalid Android library: {name}')
+        for name in ('AndroidManifest.xml', 'classes.dex', 'assets/flutter_assets/AssetManifest.bin'):
+            if not apk.getinfo(name).file_size:
+                raise ValueError(f'Empty Android component: {name}')
+
+
 def windows_build_date(root):
     epoch = os.environ.get('SOURCE_DATE_EPOCH')
     if not epoch or not epoch.isascii() or not epoch.isdecimal():
@@ -46,6 +70,14 @@ def validate(root, system):
         'rustdeskrev', 'lib/librustdesk.so', 'lib/libapp.so'}
     if windows:
         required.update(AMYUNI)
+        required.update(PRINTER)
+        required.update({'WindowInjection.dll', 'dylib_virtual_display.dll', 'flutter_windows.dll',
+                         'flutter_gpu_texture_renderer_plugin.dll', 'texture_rgba_renderer_plugin.dll',
+                         'desktop_multi_window_plugin.dll', 'window_manager_plugin.dll'})
+    else:
+        required.update({'lib/libflutter_linux_gtk.so', 'lib/libtexture_rgba_renderer_plugin.so',
+                         'lib/libdesktop_multi_window_plugin.so', 'lib/libwindow_manager_plugin.so'})
+    required.update({'data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin'})
     expected = required | {'data/icudtl.dat'}
     if not windows:
         expected.add('LICENSE')
@@ -78,6 +110,8 @@ def validate(root, system):
             if windows and key in AMYUNI:
                 if path.stat().st_size > 1024 * 1024 or hashlib.sha256(path.read_bytes()).hexdigest() != AMYUNI[key]:
                     raise ValueError(f'Invalid Amyuni package file: {key}')
+            if windows and key in PRINTER and hashlib.sha256(path.read_bytes()).hexdigest() != PRINTER[key]:
+                raise ValueError(f'Invalid printer file: {key}')
             if key in expected:
                 continue
             if windows and len(rel.parts) == 1 and rel.suffix == '.dll':
@@ -92,13 +126,17 @@ def validate(root, system):
                 if key == 'data/flutter_assets/packages/wakelock_plus/assets/no_sleep.js':
                     continue
             raise ValueError(f'Unexpected file in release directory: {key}')
-    if not all((root / f).is_file() for f in required):
-        raise ValueError('Release missing required files')
+    missing = sorted(f for f in required if not (root / f).is_file() or not (root / f).stat().st_size)
+    if missing:
+        raise ValueError(f'Release missing components: {missing}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('system', choices=['linux', 'windows'])
+    parser.add_argument('system', choices=['linux', 'windows', 'apk'])
     parser.add_argument('directory', type=Path)
     args = parser.parse_args()
-    validate(args.directory, args.system)
+    if args.system == 'apk':
+        validate_apk(args.directory)
+    else:
+        validate(args.directory, args.system)

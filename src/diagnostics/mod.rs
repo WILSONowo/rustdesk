@@ -5,6 +5,7 @@ static CONSENT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests;
 mod upload;
+pub(crate) mod privacy;
 pub(crate) use upload::revoke;
 
 use base::config::keys;
@@ -141,6 +142,8 @@ struct Detail {
     authenticated_ms: Option<u32>,
     prepared_ms: Option<u32>,
     ready_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    privacy: Vec<privacy::Event>,
     windows: Vec<Window>,
 }
 
@@ -150,8 +153,6 @@ struct Window {
     pipeline: Option<Pipeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     playback: Option<Playback>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    game: Option<GameSummary>,
     ms: u32,
     path: &'static str,
     target: Option<u32>,
@@ -212,9 +213,7 @@ impl Trace {
         if self.report.role == "viewer" {
             let mut v = self.frame.playback.lock().unwrap();
             w.no_frame_ms = self.last_frame.map(|last| now.saturating_sub(last));
-            let mode = v.mode;
             w.playback = Some(std::mem::take(&mut *v));
-            v.mode = mode;
         }
         self.window_ms = now;
         w.path = self.report.route;
@@ -226,27 +225,7 @@ impl Trace {
     }
 }
 
-// Most recent valid feedback window. These rates are snapshots, never averages
-// of percentiles. Missing presentation timestamps stay absent.
-#[derive(Serialize)]
-struct GameSummary {
-    target: u32, budget: u32, applied: u32, output: u32, received: u32,
-    decoded: u32, submitted: u32, gap: u32, queue: u32, write: u32,
-    reason: u32, skipped: u32, peak_bytes: u32, key_bytes: u32,
-}
-
-pub(crate) fn host_game(sample: Option<&crate::gaming::protocol::Active>) {
-    with(|t| {
-        t.pending.game=sample.filter(|s|s.last_seq!=0 && s.last.elapsed().as_secs()<1)
-            .map(|s| GameSummary {
-                target:s.control.fps,budget:s.control.rate,applied:s.applied,
-                output:s.output,received:s.received,decoded:s.decoded,submitted:s.submitted,
-                gap:s.gap,queue:s.queue,write:s.write,reason:s.control.reason,
-                skipped:s.drops,peak_bytes:s.peak_bytes,key_bytes:s.key_bytes,
-            });
-    });
-}
-pub(crate) fn host_rate(fps: u32, viewers: usize, tx: &crate::gaming::Tx) {
+pub(crate) fn host_rate(fps: u32, viewers: usize, tx: &crate::video_timing::Tx) {
     with(|t| {
         let (queue, write, pending) = tx.observed_delays();
         t.pending.dequeue_ms = t.pending.dequeue_ms.max(queue);
@@ -314,7 +293,7 @@ struct Samples {
     frames: u32,
     changes: u32,
     sums: [u64; 3],
-    hist: [crate::gaming::Histogram;3],
+    hist: [crate::video_timing::Histogram;3],
 }
 
 impl Samples {
@@ -437,28 +416,6 @@ pub(crate) fn playback_cost(wait:Option<u32>, decode:Option<u32>, media:Option<u
         p.wait_ms=p.wait_ms.max(wait);
         p.decode_ms=p.decode_ms.max(decode);
         p.media_rtt=media;
-    });
-}
-
-pub(crate) fn playback_mode(label: &str) {
-    with(|t| {
-        let mut p = t.frame.playback.lock().unwrap();
-        let mode = match label {
-        "" => "standard",
-        "pending" => "pending",
-        "unsupported" => "unsupported",
-        "timeout" => "timeout",
-        "off-4" => "limit",
-        "off-9" => "resolution",
-        "off-6" => "session",
-        s if s.ends_with(" FPS · HW") => "paced_hw",
-        s if s.ends_with(" FPS · SW") => "paced_sw",
-        "off-7" | "off-8" => "encoder",
-        s if s.contains(" FPS") => "game",
-        _ => "fallback",
-        };
-        if p.mode != mode && p.received > 0 { p.mixed = true; }
-        p.mode = mode;
     });
 }
 
@@ -891,12 +848,14 @@ pub(crate) fn received() {
 }
 pub(crate) fn split() {
     with(|t| {
+        if !t.report.split_active { t.window(true); }
         t.report.split_active = true;
         t.report.stages.split.get_or_insert(elapsed(t.start));
     });
 }
 pub(crate) fn switched(label: &str) {
     with(|t| {
+        if !t.report.split_active { t.window(true); }
         t.report.split_active = true;
         t.report.stages.split.get_or_insert(elapsed(t.start));
         t.path(route_label(label), "switch");
@@ -904,6 +863,7 @@ pub(crate) fn switched(label: &str) {
 }
 pub(crate) fn fallback() {
     with(|t| {
+        t.window(true);
         t.report.detail.split_end = Some(elapsed(t.start));
         t.report.split_active = false;
         t.path(t.report.initial, "fallback");
@@ -911,6 +871,7 @@ pub(crate) fn fallback() {
 }
 pub(crate) fn backup(label: &str) {
     with(|t| {
+        t.window(true);
         let old = t.report.fallbacks;
         t.path(route_label(label), "backup");
         t.report.fallbacks = old.saturating_add(1);

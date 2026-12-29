@@ -234,13 +234,12 @@ fn mp66_open_gap_does_not_require_a_later_frame() {
 
 #[test]
 fn mp66_pending_video_measured_before_completion() {
-    let tx = crate::gaming::Tx::default();
+    let tx = crate::video_timing::Tx::default();
     let at = Instant::now() - Duration::from_millis(125);
     tx.push(at, &Default::default());
     assert!(tx.observed_delays().2.unwrap() >= 125);
     let mut ticket = tx.ticket(at);
-    ticket.start(1, None);
-    ticket.sent();
+    ticket.start(1);
     drop(ticket);
     let (queue, write, pending) = tx.observed_delays();
     assert!(queue.unwrap() >= 125 && write.is_some() && pending.is_none());

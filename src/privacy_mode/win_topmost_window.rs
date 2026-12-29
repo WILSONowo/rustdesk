@@ -99,8 +99,8 @@ impl PrivacyMode for PrivacyModeImpl {
 
         let exe_file = std::env::current_exe()?;
         if let Some(cur_dir) = exe_file.parent() {
-            if !cur_dir.join("WindowInjection.dll").exists() {
-                return Ok(false);
+            if !cur_dir.join("WindowInjection.dll").is_file() {
+                bail!("Privacy mode component missing: WindowInjection.dll. Please reinstall RustDeskRev.");
             }
         } else {
             bail!(
@@ -129,9 +129,9 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
-        super::win_input::unhook()?;
-        let hwnds = find_privacy_hwnds()?;
-        let hide_result = set_privacy_windows_visible(&hwnds, false);
+        let unhook = super::win_input::unhook();
+        let hide_result = find_privacy_hwnds()
+            .and_then(|hwnds| set_privacy_windows_visible(&hwnds, false));
         if hide_result.is_err() {
             self.stop();
         }
@@ -142,7 +142,7 @@ impl PrivacyMode for PrivacyModeImpl {
             // Only publish the off state after the hide message was posted.
             // Otherwise the peer may receive a success-like state and then a
             // failed turn-off response for the same request.
-            if hide_result.is_ok() {
+            if hide_result.is_ok() && unhook.is_ok() {
                 if let Some(state) = state {
                     allow_err!(super::set_privacy_mode_state(
                         conn_id,
@@ -156,7 +156,7 @@ impl PrivacyMode for PrivacyModeImpl {
             self.hwnd = 0;
         }
 
-        hide_result.map(|_| ())
+        hide_result.and(unhook)
     }
 
     #[inline]

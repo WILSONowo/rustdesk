@@ -668,10 +668,10 @@ impl PrivacyModeImpl {
         Ok(())
     }
 
-    fn restore(&mut self) {
-        Self::restore_displays(&self.displays);
-        Self::restore_displays(&self.virtual_displays);
-        allow_err!(Self::commit_change_display(0));
+    fn restore(&mut self) -> ResultType<()> {
+        let physical = Self::restore_displays(&self.displays);
+        let virtuals = Self::restore_displays(&self.virtual_displays);
+        let commit = Self::commit_change_display(0);
         self.displays.clear();
         self.virtual_displays.clear();
         let is_virtual_display_added = self.virtual_displays_added.len() > 0;
@@ -688,9 +688,11 @@ impl PrivacyModeImpl {
             // We can't replug the virtual displays here.
             // TODO: plug out + plug in the virtual displays (`IDD_IMPL_AMYUNI`) in a short time makes the server side crash.
         }
+        physical.and(virtuals).and(commit)
     }
 
-    fn restore_displays(displays: &[Display]) {
+    fn restore_displays(displays: &[Display]) -> ResultType<()> {
+        let mut failed = None;
         for display in displays {
             unsafe {
                 let mut dm = display.dm.clone();
@@ -699,15 +701,22 @@ impl PrivacyModeImpl {
                 } else {
                     CDS_NORESET | CDS_UPDATEREGISTRY
                 };
-                ChangeDisplaySettingsExW(
+                let rc = ChangeDisplaySettingsExW(
                     display.name.as_ptr(),
                     &mut dm,
                     std::ptr::null_mut(),
                     flags,
                     std::ptr::null_mut(),
                 );
+                if rc != DISP_CHANGE_SUCCESSFUL {
+                    failed = Some(rc);
+                }
             }
         }
+        if let Some(rc) = failed {
+            bail!("Failed ChangeDisplaySettingsEx, {}", Self::change_display_settings_ex_err_msg(rc));
+        }
+        Ok(())
     }
 }
 
@@ -829,15 +838,15 @@ impl PrivacyMode for PrivacyModeImpl {
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
         let _layout = LayoutChange::begin();
-        super::win_input::unhook()?;
+        let unhook = super::win_input::unhook();
         let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();
-        self.restore();
+        let restored = self.restore();
         // We need to force restore the registry connectivity.
         // This is because the registry connection may be changed by `self.restore()`, but will not be fully restored.
         restore_reg_connectivity(false, true);
 
         if self.conn_id != INVALID_PRIVACY_MODE_CONN_ID {
-            if let Some(state) = state {
+            if let Some(state) = state.filter(|_| restored.is_ok() && unhook.is_ok()) {
                 allow_err!(super::set_privacy_mode_state(
                     conn_id,
                     state,
@@ -848,7 +857,7 @@ impl PrivacyMode for PrivacyModeImpl {
             self.conn_id = INVALID_PRIVACY_MODE_CONN_ID.to_owned();
         }
 
-        Ok(())
+        restored.and(unhook)
     }
 
     #[inline]

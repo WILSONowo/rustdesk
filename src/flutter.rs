@@ -278,6 +278,9 @@ struct RgbaData {
     // We must check the `rgba_valid` before reading [rgba].
     data: Vec<u8>,
     valid: bool,
+    // Flutter can hold a raw pointer to data until session_next_rgba.
+    // Only the waiting image can be replaced during that time.
+    pending: Vec<u8>,
 }
 
 pub type FlutterRgbaRendererPluginOnRgba = unsafe extern "C" fn(
@@ -719,7 +722,6 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event(
             "update_quality_status",
             &[
-                ("game", &status.game.unwrap_or_default()),
                 ("playback", &status.playback.unwrap_or_default()),
                 ("speed", &status.speed.map_or(NULL, |it| it)),
                 (
@@ -1120,6 +1122,7 @@ impl InvokeUiSession for FlutterHandler {
     fn next_rgba(&self, _display: usize) {
         if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&_display) {
             rgba_data.valid = false;
+            rgba_data.pending.clear();
         }
     }
 
@@ -1210,25 +1213,34 @@ impl InvokeUiSession for FlutterHandler {
 impl FlutterHandler {
     #[inline]
     fn on_rgba_soft_render(&self, display: usize, rgba: &mut scrap::ImageRgb) {
-        // If the current rgba is not fetched by flutter, i.e., is valid.
-        // We give up sending a new event to flutter.
-        let mut rgba_write_lock = self.display_rgbas.write().unwrap();
-        if let Some(rgba_data) = rgba_write_lock.get_mut(&display) {
-            if rgba_data.valid {
+        {
+            let mut frames = self.display_rgbas.write().unwrap();
+            let frame = frames.entry(display).or_default();
+            if frame.valid {
+                std::mem::swap(&mut rgba.raw, &mut frame.pending);
                 return;
-            } else {
-                rgba_data.valid = true;
             }
-            // Return the rgba buffer to the video handler for reusing allocated rgba buffer.
-            std::mem::swap::<Vec<u8>>(&mut rgba.raw, &mut rgba_data.data);
-        } else {
-            let mut rgba_data = RgbaData::default();
-            std::mem::swap::<Vec<u8>>(&mut rgba.raw, &mut rgba_data.data);
-            rgba_data.valid = true;
-            rgba_write_lock.insert(display, rgba_data);
+            std::mem::swap(&mut rgba.raw, &mut frame.data);
+            frame.valid = true;
         }
-        drop(rgba_write_lock);
+        self.notify_rgba(display);
+    }
 
+    fn release_rgba(&self, display: usize) {
+        {
+            let mut frames = self.display_rgbas.write().unwrap();
+            let Some(frame) = frames.get_mut(&display) else { return; };
+            if frame.pending.is_empty() {
+                frame.valid = false;
+                return;
+            }
+            std::mem::swap(&mut frame.data, &mut frame.pending);
+            frame.pending.clear();
+        }
+        self.notify_rgba(display);
+    }
+
+    fn notify_rgba(&self, display: usize) {
         let mut is_sent = false;
         let is_multi_sessions = self.is_multi_ui_session();
         for h in self.session_handlers.read().unwrap().values() {
@@ -1255,9 +1267,7 @@ impl FlutterHandler {
         // 1. "display 1" will not send the event.
         // 2. "displays 0&1" will not send the event. Because it uses texutre render for now.
         if !is_sent {
-            if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&display) {
-                rgba_data.valid = false;
-            }
+            self.next_rgba(display);
         }
     }
 
@@ -1750,7 +1760,7 @@ pub extern "C" fn session_get_rgba(session_uuid_str: *const char, display: usize
 
 pub fn session_next_rgba(session_id: SessionID, display: usize) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        return s.ui_handler.next_rgba(display);
+        return s.ui_handler.release_rgba(display);
     }
 }
 

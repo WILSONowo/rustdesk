@@ -788,8 +788,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
     }
 
     let mut frame_controller = VideoFrameController::new(display_idx);
-    let mut game = GameCapture::default();
-    let mut pacer = crate::gaming::controller::Pacer::default();
+    let mut last_rate_attempt = None;
+    let mut pacer = crate::video_timing::Pacer::default();
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
@@ -873,11 +873,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             &mut send_counter,
             &mut second_instant,
             &sp.name(),
-            &mut game,
-            display_idx,
-            vs.source.is_monitor() && !record_incoming && !use_i444,
-            (capture_width as usize, capture_height as usize),
-            codec_format == CodecFormat::H265,
+            &mut last_rate_attempt,
         )?;
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
@@ -934,13 +930,12 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
 
         // Preserve all display, privacy and refresh checks before skipping ordinary work.
-        let sender = if vs.source.is_monitor() && !client_record && !record_incoming && game.fps == 0 {
+        let sender = if vs.source.is_monitor() && !client_record && !record_incoming {
             sp.single_native_sender()
         } else { None };
-        let pressure = sender.as_ref().is_some_and(|tx| tx.backlogged(display_idx, spf));
-        if (pressure || game.skip) && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
-            let pause = if pressure { 8 } else { 33 };
-            std::thread::sleep(spf.min(Duration::from_millis(pause)));
+        let pressure = sender.as_ref().is_some_and(|tx| tx.backlogged(display_idx, spf, encoder.bitrate()));
+        if pressure && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
+            std::thread::sleep(spf.min(Duration::from_millis(8)));
             continue;
         }
         frame_controller.reset();
@@ -984,6 +979,9 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         let gdi_sample = c.is_gdi();
         #[cfg(not(windows))]
         let gdi_sample = false;
+        // The capture timeout only owns the remaining slot; work already
+        // spent handling display changes must not add another full period.
+        let poll = poll.saturating_sub(now.elapsed());
         let grab_start = Instant::now();
         #[cfg(windows)]
         let poll = if standby.is_some() { poll.min(Duration::from_millis(16)) } else { poll };
@@ -1058,7 +1056,6 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                     }
 
                     let convert_start = Instant::now();
-                    let convert_start_game=Instant::now();
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     if vs.source.is_monitor() {
                         crate::diagnostics::sampled_frame(gdi_sample, grab, convert_start.elapsed());
@@ -1077,10 +1074,6 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
-                    if game.fps!=0 && convert_start_game.elapsed()>spf {
-                        let mut q=VIDEO_QOS.lock().unwrap();
-                        if let Some(a)=q.game.active.as_mut().filter(|a|a.gen==game.gen){a.local=true;}
-                    }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
@@ -1247,13 +1240,18 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             hbb_common::throttled_log!(Duration::from_secs(10), info, "First encoded packet after {} ms in capture service", service_start.elapsed().as_millis());
         }
         let mut fetched_conn_ids = HashSet::new();
-        let budget = if sender.is_some() || game.fps != 0 {
-            spf.min(Duration::from_millis(33))
+        // A single native viewer already has bounded production through
+        // Tx. Drain notifications without serializing capture on the writer.
+        let budget = if sender.is_some() {
+            if !frame_controller.send_conn_ids.is_empty() {
+                frame_controller.try_wait_next(&mut fetched_conn_ids, Duration::ZERO);
+            }
+            Duration::ZERO
         } else {
             Duration::from_secs(3)
         };
         let wait_begin = Instant::now();
-        while fetched_conn_ids.len() < frame_controller.send_conn_ids.len() {
+        while !budget.is_zero() && fetched_conn_ids.len() < frame_controller.send_conn_ids.len() {
             let Some(left) = budget.checked_sub(wait_begin.elapsed()) else { break; };
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
@@ -1278,9 +1276,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         let interval = if encoder_warmed_up { spf } else { poll };
         if encoder_warmed_up && vs.source.is_monitor() && !frame_controller.send_conn_ids.is_empty() {
-            let target = if game.fps != 0 { game.fps } else {
-                (1.0 / interval.as_secs_f64()).round().clamp(1.0, 120.0) as u32
-            };
+            let target = (1.0 / interval.as_secs_f64()).round().clamp(1.0, 120.0) as u32;
             let next = pacer.next(time.as_nanos() as u64, start.elapsed().as_nanos() as u64, target);
             if let Some(rest) = Duration::from_nanos(next).checked_sub(start.elapsed()) {
                 std::thread::sleep(rest);
@@ -1762,17 +1758,6 @@ pub fn make_display_changed_msg(
     Some(msg_out)
 }
 
-#[derive(Default)]
-struct GameCapture {
-    gen: u64,
-    fps: u32,
-    skip: bool,
-    changed: Option<Instant>,
-    failures: u8,
-    restore: bool,
-    disabled: bool,
-}
-
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
@@ -1781,33 +1766,11 @@ fn check_qos(
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
-    game: &mut GameCapture,
-    display: usize,
-    monitor: bool,
-    size: (usize, usize),
-    hevc: bool,
+    last_rate_attempt: &mut Option<Instant>,
 ) -> ResultType<()> {
-    use crate::gaming::protocol::Offer;
-    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
-    let supported = (1..=2560).contains(&long) && (1..=1440).contains(&short);
-    let native = encoder.game_backend();
-    let backend = crate::gaming::profile(native,
-        native > 2 && Config::get_option("game-hardware-trial") == "Y",encoder.is_hardware());
-    let enabled = monitor && supported
-        && !game.disabled
-        && Config::get_option("enable-game-stream") != "N"
-        && match backend {
-            1 => Config::get_option("game-qsv-memory") != "N",
-            2 => Config::get_option("game-qsv-texture") != "N",
-            _ => true,
-        }
-        && Config::get_option("enable-abr") != "N";
     let mut q = VIDEO_QOS.lock().unwrap();
     *spf = q.spf();
-    game.skip = false;
-    game.fps = 0;
     if client_record != q.record() {
-        q.game.invalidate();
         bail!("SWITCH");
     }
     if second_instant.elapsed() > Duration::from_secs(1) {
@@ -1815,104 +1778,21 @@ fn check_qos(
         q.update_display_data(name, *send_counter);
         *send_counter = 0;
     }
-    q.game.unavailable = if !monitor { 6 } else if !supported { 9 } else { 7 };
-    q.game.offer = enabled.then_some(Offer {
-        display, backend, hevc, large: long > 1920 || short > 1080,
-    });
-    if q.game.active.as_ref().is_some_and(|a| {
-        !enabled
-            || a.display != display
-            || a.backend != backend
-            || a.expired()
-            || a.overshoot >= 2000
-            || !q.game_allowed(a.id)
-    }) {
-        game.disabled |= q.game.active.as_ref().is_some_and(|a| a.overshoot >= 2000);
-        q.game.revoke(if game.disabled { 8 } else { 6 });
-    }
-    if let Some(a) = q.game.active.as_mut() {
-        let (age, key, progress) = a.tx.oldest();
-        let now = a.now();
-        game.skip = a.control.pressure(now, age, key, progress) || (a.overshoot >= 1000 && age > 0);
-        if game.skip {
-            a.drops = a.drops.saturating_add(1);
-        }
-        if backend == crate::gaming::PACED_SOFTWARE {
-            a.control.fps = a.control.fps.min(30);
-        }
-        game.fps = a.control.fps;
-        *spf = Duration::from_nanos(1_000_000_000 / game.fps as u64);
-        let gen = a.gen;
-        let rate = a.control.rate;
-        let applied = a.applied;
-        if game.gen != gen {
-            game.gen = gen;
-            game.failures = 0;
-        }
-        if backend >= crate::gaming::PACED_HARDWARE {
-            // Use the negotiated codec's ordinary quality controls. Do not pretend driver hot tuning succeeded.
-            if !game.restore && *ratio == q.ratio() { return Ok(()); }
-        } else {
-        if applied != 0 && rate.abs_diff(applied) * 20 < applied && applied <= a.control.cap {
-            return Ok(());
-        }
-        if game
-            .changed
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
-        {
-            game.skip |= game.restore && encoder.bitrate() > a.control.cap;
-            return Ok(());
-        }
-        // Only this capture thread owns the codec. Never hold shared QoS while in a driver.
-        drop(q);
-        let ok = encoder.set_game_rate(rate).is_ok();
-        game.changed = Some(Instant::now());
-        game.restore |= ok;
-        let mut q = VIDEO_QOS.lock().unwrap();
-        if let Some(a) = q
-            .game
-            .active
-            .as_mut()
-            .filter(|a| a.gen == gen && a.display == display)
-        {
-            if ok {
-                game.failures = 0;
-                a.applied = rate;
-                q.store_bitrate(rate);
-            } else {
-                game.failures += 1;
-                if game.failures >= 2 {
-                    game.disabled = true;
-                    q.game.offer = None;
-                    q.game.revoke(8);
-                }
-            }
-        } else {
-            game.skip = true;
-        }
-        return Ok(());
-        }
-    }
     let desired = q.ratio();
     let switch = !q.in_vbr_state() && !q.latest_quality().is_custom();
     drop(q);
-    if game.restore || *ratio != desired {
+    if *ratio != desired {
         if encoder.support_changing_quality() {
-            if game
-                .changed
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
-                && !game.restore
-            {
+            if last_rate_attempt.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
                 return Ok(());
             }
-            if encoder.set_quality(desired).is_ok() {
-                game.restore = false;
-                *ratio = desired;
-                VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
-            } else if game.restore {
-                bail!("SWITCH");
-            } else {
-                game.changed = Some(Instant::now());
+            *last_rate_attempt = Some(Instant::now());
+            match encoder.set_quality(desired) {
+                Ok(()) => {
+                    *ratio = desired;
+                    VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
+                }
+                Err(e) => log::trace!("Encoder rate update failed: {e}"),
             }
         } else {
             *ratio = desired;

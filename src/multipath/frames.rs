@@ -56,15 +56,7 @@ impl Refresh {
     }
 }
 
-fn starts_group(vf: &VideoFrame) -> bool {
-    use video_frame::Union::*;
-    match &vf.union {
-        Some(Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f)) => {
-            f.frames.first().is_some_and(|f| f.key)
-        }
-        _ => false,
-    }
-}
+use crate::video_timing::starts_group;
 
 fn budget(rtt: Duration) -> Duration {
     (rtt.saturating_mul(2)
@@ -139,7 +131,7 @@ impl Flights {
 
 pub(super) async fn send(
     conn: &Connection,
-    mut upload: mpsc::Receiver<crate::gaming::Upload>,
+    mut upload: mpsc::Receiver<crate::video_timing::Upload>,
     refresh: Refresh,
 ) -> ResultType<()> {
     let mut pending = Flights::default();
@@ -161,7 +153,7 @@ pub(super) async fn send(
             adjust_at = now + Duration::from_millis(250);
         }
         pending.before_frame(display, key, &refresh, now, conn.rtt())?;
-        if let Some(t)=ticket.as_mut(){t.start(3,Some(conn.rtt().as_millis().min(3000)as u32));}
+        if let Some(t)=ticket.as_mut(){t.start(3);}
         let stream = timeout(STALL, async {
             let mut stream = conn.open_uni().await?;
             // The encrypted control copy has priority 8.
@@ -174,7 +166,7 @@ pub(super) async fn send(
             Ok::<_, hbb_common::anyhow::Error>(stream)
         })
         .await??;
-        if let Some(t)=ticket.as_mut(){t.sent();}
+        drop(ticket);
         refresh.pressure(now.elapsed(), key);
         if pending.inflight.len() == LIMIT as usize {
             // Dropping a finished handle leaves reliable delivery intact.

@@ -289,7 +289,6 @@ struct DisplayData {
 
 // Main QoS controller structure
 pub struct VideoQoS {
-    pub(crate) game: crate::gaming::protocol::Host,
     fps: u32,
     ratio: f32,
     users: HashMap<i32, UserData>,
@@ -305,7 +304,6 @@ pub struct VideoQoS {
 impl Default for VideoQoS {
     fn default() -> Self {
         VideoQoS {
-            game: Default::default(),
             fps: FPS,
             ratio: BR_BALANCED,
             users: Default::default(),
@@ -347,10 +345,6 @@ impl VideoQoS {
         Duration::from_secs_f32(1. / (self.fps() as f32))
     }
 
-    // Get current FPS within valid range
-    pub(crate) fn game_allowed(&self,id:i32)->bool{
-        self.users.len()==1 && self.users.contains_key(&id) && self.displays.len()==1 && self.abr_config && !self.record()
-    }
     pub fn viewer_count(&self) -> usize { self.users.len() }
 
     pub fn fps(&self) -> u32 {
@@ -401,7 +395,6 @@ impl VideoQoS {
 impl VideoQoS {
     // Initialize new user session
     pub fn on_connection_open(&mut self, id: i32) {
-        self.game.revoke(6);
         let user = UserData {
             joined_at: Some(self.now()),
             ..Default::default()
@@ -412,7 +405,6 @@ impl VideoQoS {
 
     // Clean up user session
     pub fn on_connection_close(&mut self, id: i32) {
-        self.game.revoke(6);
         self.users.remove(&id);
         if self.users.is_empty() {
             *self = Default::default();
@@ -464,7 +456,6 @@ impl VideoQoS {
     }
 
     pub fn user_record(&mut self, id: i32, v: bool) {
-        if v {self.game.revoke(6);}
         if let Some(user) = self.users.get_mut(&id) {
             user.record = v;
         }
@@ -646,13 +637,11 @@ impl VideoQoS {
 // Common adjust functions
 impl VideoQoS {
     pub fn new_display(&mut self, video_service_name: String) {
-        self.game.invalidate();
         self.displays
             .insert(video_service_name, DisplayData::default());
     }
 
     pub fn remove_display(&mut self, video_service_name: &str) {
-        self.game.invalidate();
         self.displays.remove(video_service_name);
     }
 

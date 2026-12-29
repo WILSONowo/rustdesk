@@ -40,7 +40,6 @@ use base::{
     all(target_os = "macos", feature = "unix-file-copy-paste")
 ))]
 use clipboard::ContextSend;
-use crossbeam_queue::ArrayQueue;
 #[cfg(not(target_os = "ios"))]
 use hbb_common::tokio::sync::mpsc::error::TryRecvError;
 use hbb_common::{
@@ -329,7 +328,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     media.attach_control(&mut peer);
                                 }
                                 crate::multipath::Event::Frame(vf, size) => {
-                                    if media.accepts(vf.display, true, Self::contains_key_frame(&vf)) {
+                                    if media.accepts(vf.display, true, crate::video_timing::starts_group(&vf)) {
                                         media.attach_control(&mut peer);
                                         self.data_count.fetch_add(size, Ordering::Relaxed);
                                         self.handle_video_frame(vf, &mut peer).await;
@@ -1632,17 +1631,6 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    fn contains_key_frame(vf: &VideoFrame) -> bool {
-        use video_frame::Union::*;
-        match &vf.union {
-            Some(vf) => match vf {
-                Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f) => f.frames.iter().any(|e| e.key),
-                _ => false,
-            },
-            None => false,
-        }
-    }
-
     // Currently, this function only considers decoding speed and queue length, not network delay.
     // The controlled end can consider auto fps as the maximum decoding fps.
     #[inline]
@@ -1670,6 +1658,7 @@ impl<T: InvokeUiSession> Remote<T> {
         let max_queue_len = self
             .video_threads
             .iter()
+            .filter(|v| v.1.fps_control.inactive_counter < inactive_threshold)
             .map(|v| v.1.video_queue.read().unwrap().len())
             .max()
             .unwrap_or_default();
@@ -1677,9 +1666,8 @@ impl<T: InvokeUiSession> Remote<T> {
             .video_threads
             .iter()
             .filter(|v| v.1.fps_control.inactive_counter < inactive_threshold)
-            .map(|v| *v.1.decode_fps.read().unwrap())
-            .min()
-            .flatten();
+            .filter_map(|v| *v.1.decode_fps.read().unwrap())
+            .min();
         crate::diagnostics::feedback(custom_fps, self.last_auto_fps, min_decode_fps);
         let Some(min_decode_fps) = min_decode_fps else {
             return;
@@ -1744,11 +1732,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if last_auto_fps.is_none() || should_decrease || should_increase {
             // limited_fps to ensure decoding is faster than encoding
             let mut auto_fps = limited_fps.min(pressure_cap);
-            if should_decrease && limited_fps < max_queue_len {
-                auto_fps = auto_fps.min(limited_fps / 2);
-            }
-            if auto_fps < 1 {
-                auto_fps = 1;
+            // Apply one reduction for this observation, not an additional
+            // halving of a limit already derived from the same backlog.
+            auto_fps = auto_fps.max(5);
+            if should_decrease {
+                auto_fps = auto_fps.min(last_auto_fps.unwrap_or(custom_fps));
             }
             if Some(auto_fps) != last_auto_fps {
                 let mut misc = Misc::new();
@@ -1825,21 +1813,19 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(thread) = self.video_threads.get_mut(&display) else {
             return;
         };
-        if Self::contains_key_frame(&vf) {
-            thread.fps_control.missing_reference = None;
-            thread.video_sender.send(MediaData::VideoFrame(Box::new(vf), std::time::Instant::now())).ok();
-        } else {
-            let ctl = &mut thread.fps_control;
-            // Preserve the queued reference chain. After a lost delta, resume
-            // only from a keyframe, without flooding the input channel.
-            if ctl.missing_reference.is_none() &&
-                thread.video_queue.read().unwrap().push((vf, std::time::Instant::now())).is_ok()
-            {
-                thread.video_sender.send(MediaData::VideoQueue).ok();
-            } else if ctl.missing_reference.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
-                ctl.missing_reference = Some(Instant::now());
-                self.handler.refresh_video(display as _);
+        let key = crate::video_timing::starts_group(&vf);
+        let ctl = &mut thread.fps_control;
+        if key || ctl.missing_reference.is_none() {
+            let seq = thread.video_queue.write().unwrap().push(vf, key, self.last_record_state);
+            if let Some(seq) = seq {
+                ctl.missing_reference = None;
+                thread.video_sender.send(MediaData::VideoQueue(seq)).ok();
+                return;
             }
+        }
+        if ctl.missing_reference.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+            ctl.missing_reference = Some(Instant::now());
+            self.handler.refresh_video(display as _);
         }
     }
 
@@ -1847,7 +1833,7 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
-                    if !media.enabled() || media.accepts(vf.display, false, Self::contains_key_frame(&vf)) {
+                    if !media.enabled() || media.accepts(vf.display, false, crate::video_timing::starts_group(&vf)) {
                         self.handle_video_frame(vf, peer).await;
                     }
                 }
@@ -3054,7 +3040,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn new_video_thread(&mut self, display: usize) {
-        let video_queue = Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE)));
+        let video_queue = Arc::new(RwLock::new(client::VideoQueue::default()));
         let (video_sender, video_receiver) = std::sync::mpsc::channel::<MediaData>();
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
@@ -3341,7 +3327,8 @@ fn mp66_drain_recovers_without_crossing_decode_or_user_limit() {
 }
 
 fn can_recover(clear: usize, last: usize, limit: usize, target: usize) -> bool {
-    clear > 3 && limit > last && (limit - last >= 3 || (clear >= 6 && limit == target))
+    let ready = if last < target / 2 { 2 } else { 4 };
+    clear >= ready && limit > last && (limit - last >= 3 || (clear >= 6 && limit == target))
 }
 
 #[cfg(test)]
@@ -3446,7 +3433,7 @@ fn pointer_move(data: &Data) -> bool {
 struct VideoThread {
     latency: Arc<PlaybackCost>,
     recent_wait: u32,
-    video_queue: Arc<RwLock<ArrayQueue<(VideoFrame, std::time::Instant)>>>,
+    video_queue: Arc<RwLock<client::VideoQueue>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
@@ -3537,7 +3524,7 @@ mod tests {
             0,
             VideoThread {
                 latency: Default::default(), recent_wait: 0,
-                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                video_queue: Arc::new(RwLock::new(client::VideoQueue::default())),
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),
                 frame_count: Default::default(),

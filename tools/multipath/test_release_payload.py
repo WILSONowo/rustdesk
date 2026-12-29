@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_payload import AMYUNI, validate, validate_product_version, windows_build_date
+from release_payload import AMYUNI, PRINTER, validate, validate_product_version, windows_build_date
 
 
 class PayloadTest(unittest.TestCase):
@@ -17,6 +17,8 @@ class PayloadTest(unittest.TestCase):
         self.assets = self.root / 'data/flutter_assets'
         self.assets.mkdir(parents=True)
         (self.assets / 'NOTICES.Z').touch()
+        (self.assets / 'AssetManifest.bin').write_bytes(b'x')
+        (self.root / 'data/icudtl.dat').write_bytes(b'x')
 
     def test_native_version_matches_signed_version_syntax(self):
         validate_product_version(b'1.0.10')
@@ -26,23 +28,31 @@ class PayloadTest(unittest.TestCase):
 
     def test_linux(self):
         (self.root / 'lib').mkdir()
-        for name in ['lib/libapp.so', 'lib/librustdesk.so', 'rustdeskrev']:
-            (self.root / name).touch()
+        for name in ['lib/libapp.so', 'lib/librustdesk.so', 'rustdeskrev', 'lib/libflutter_linux_gtk.so',
+                     'lib/libdesktop_multi_window_plugin.so', 'lib/libtexture_rgba_renderer_plugin.so',
+                     'lib/libwindow_manager_plugin.so']:
+            (self.root / name).write_bytes(b'x')
         self.check_payload('linux')
 
     def test_windows(self):
-        for name in ['data/app.so', 'librustdesk.dll', 'RustDeskRev.exe', 'LICENCE']:
-            (self.root / name).touch()
+        for name in ['data/app.so', 'librustdesk.dll', 'RustDeskRev.exe', 'LICENCE',
+                     'dylib_virtual_display.dll', 'flutter_windows.dll', 'flutter_gpu_texture_renderer_plugin.dll',
+                     'desktop_multi_window_plugin.dll', 'texture_rgba_renderer_plugin.dll', 'window_manager_plugin.dll']:
+            (self.root / name).write_bytes(b'x')
         with self.assertRaises(ValueError):
             validate(self.root, 'windows')
-        for name in AMYUNI:
+        for name in [*AMYUNI, *PRINTER]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+            path.write_bytes(b'x')
         with self.assertRaises(ValueError):
             validate(self.root, 'windows')
         import hashlib
-        with patch.dict(AMYUNI, {name: hashlib.sha256(b'').hexdigest() for name in AMYUNI}):
+        digest = hashlib.sha256(b'x').hexdigest()
+        with patch.dict(AMYUNI, dict.fromkeys(AMYUNI, digest)), patch.dict(PRINTER, dict.fromkeys(PRINTER, digest)):
+            with self.assertRaisesRegex(ValueError, 'WindowInjection'):
+                validate(self.root, 'windows')
+            (self.root / 'WindowInjection.dll').write_bytes(b'x')
             self.check_payload('windows')
             for extra in ['deviceinstaller64.exe', 'usbmmidd.bat', 'usbmmIdd.sys']:
                 path = self.root / 'usbmmidd_v2' / extra

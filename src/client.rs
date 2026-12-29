@@ -7,7 +7,6 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, Host, StreamConfig,
 };
-use crossbeam_queue::ArrayQueue;
 use magnum_opus::{Channels::*, Decoder as AudioDecoder};
 #[cfg(not(target_os = "linux"))]
 use ringbuf::traits::{Consumer, Observer, RingBuffer};
@@ -4178,8 +4177,7 @@ impl LoginConfigHandler {
 
 /// Media data.
 pub enum MediaData {
-    VideoQueue,
-    VideoFrame(Box<VideoFrame>, std::time::Instant),
+    VideoQueue(u64),
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
     Reset,
@@ -4217,6 +4215,50 @@ fn mp65_decode_without_rgb_only_for_replaced_pictures() {
     assert!(!defer_rgb(20, false, ms(49), Some(ms(1))));
 }
 
+/// Each wake token belongs to one picture. A wake from a replaced GOP
+/// must not consume data following a record or decoder-reset command.
+#[derive(Default)]
+pub struct VideoQueue {
+    frames: std::collections::VecDeque<(VideoFrame, std::time::Instant)>,
+    next: u64,
+}
+impl VideoQueue {
+    fn len(&self) -> usize { self.frames.len() }
+
+    fn push(&mut self, frame: VideoFrame, key: bool, recording: bool) -> Option<u64> {
+        if key && !recording && self.len() > 1 {
+            self.frames.clear();
+        }
+        if self.len() >= VIDEO_QUEUE_SIZE { return None; }
+        let seq = self.next;
+        self.next = seq.wrapping_add(1);
+        self.frames.push_back((frame, std::time::Instant::now()));
+        Some(seq)
+    }
+
+    fn superseded(&self, seq: u64) -> bool {
+        self.next.wrapping_sub(self.len() as u64) != seq.wrapping_add(1)
+    }
+
+    fn take(&mut self, seq: u64) -> Option<(VideoFrame, std::time::Instant)> {
+        if seq != self.next.wrapping_sub(self.len() as u64) { return None; }
+        self.frames.pop_front()
+    }
+}
+
+#[test]
+fn mp7_replacement_preserves_recording_and_wake_order() {
+    let mut q = VideoQueue::default();
+    let mut push = |key, recording| q.push(VideoFrame::new(), key, recording).unwrap();
+    let old = push(true, false);
+    push(false, false);
+    let fresh = push(true, false);
+    let delta = push(false, false);
+    let recorded = push(true, true);
+    assert!(q.take(old).is_none());
+    for n in [fresh, delta, recorded] { assert!(q.take(n).is_some()); }
+}
+
 /// Start video thread.
 ///
 /// # Arguments
@@ -4226,7 +4268,7 @@ pub fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
-    video_queue: Arc<RwLock<ArrayQueue<(VideoFrame, std::time::Instant)>>>,
+    video_queue: Arc<RwLock<VideoQueue>>,
     latency: Arc<io_loop::PlaybackCost>,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
@@ -4253,27 +4295,15 @@ pub fn start_video_thread<F, T>(
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
-                    MediaData::VideoFrame(..) | MediaData::VideoQueue => {
-                        let (vf, queued) = match data {
-                            MediaData::VideoFrame(vf, at) => {
-                                *discard_queue.write().unwrap() = false;
-                                (*vf, at)
-                            }
-                            MediaData::VideoQueue => {
-                                if let Some(vf) = video_queue.read().unwrap().pop() {
-                                    if discard_queue.read().unwrap().clone() {
-                                        continue;
-                                    }
-                                    vf
-                                } else {
-                                    continue;
-                                }
-                            }
-                            _ => {
-                                // unreachable!();
-                                continue;
-                            }
+                    MediaData::VideoQueue(seq) => {
+                        let Some((vf, queued)) = video_queue.write().unwrap().take(seq) else {
+                            continue;
                         };
+                        if crate::video_timing::starts_group(&vf) {
+                            *discard_queue.write().unwrap() = false;
+                        } else if *discard_queue.read().unwrap() {
+                            continue;
+                        }
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
@@ -4292,7 +4322,7 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            let protected = format_changed || is_view_camera || crate::gaming::payload(&vf).1;
+                            let protected = format_changed || is_view_camera || crate::video_timing::payload(&vf).1;
                             let wait = start.saturating_duration_since(queued);
                             handler.decoder.skip_rgb = defer_rgb(video_queue.read().unwrap().len(),
                                 protected || handler.record || handler.first_frame, wait,
@@ -4309,10 +4339,9 @@ pub fn start_video_thread<F, T>(
                             match result {
                                 Ok(true) => {
                                     latency.record(wait, start.elapsed());
-                                    // Submit every converted picture. Only avoid expensive RGB
-                                    // work before conversion when newer frames are already queued.
                                     let since = last_submit.map(|t| t.elapsed());
-                                    let skip = handler.decoder.rgb_deferred;
+                                    let skip = handler.decoder.rgb_deferred
+                                        || (!handler.record && video_queue.read().unwrap().superseded(seq));
                                     let callback = std::time::Instant::now();
                                     if !skip { last_submit = Some(callback); }
                                     video_callback(
@@ -4455,22 +4484,35 @@ fn fps_calculate(
         *duration = std::time::Duration::ZERO;
         *skip_beginning = 0;
     }
-    // // The first frame will be very slow
     if *skip_beginning < 3 {
         *skip_beginning += 1;
         return;
     }
+    // A long interruption belongs to the queue-pressure loop. Folding it
+    // into a 30-picture mean keeps a recovered decoder throttled for seconds.
+    if elapsed >= Duration::from_millis(250) {
+        *count = 0;
+        *duration = Duration::ZERO;
+        return;
+    }
     *duration += elapsed;
     *count += 1;
-    let ms = duration.as_millis();
-    if *count % 10 == 0 && ms > 0 {
-        *fps.write().unwrap() = Some((*count as usize) * 1000 / (ms as usize));
-    }
-    // Clear to get real-time fps
-    if *count >= 30 {
+    if *count >= 8 || *duration >= Duration::from_millis(200) {
+        let capacity = (*count as u128 * 1_000_000 / duration.as_micros().max(1)) as usize;
+        *fps.write().unwrap() = Some(capacity.max(1));
         *count = 0;
         *duration = Duration::ZERO;
     }
+}
+
+#[test]
+fn mp7_capacity_recovers_after_pause() {
+    let fps = Arc::new(RwLock::new(None));
+    let (mut skip, mut count, mut elapsed) = (0, 0, Duration::ZERO);
+    for ms in [10, 10, 10, 20, 4103, 10, 10, 10, 10, 10, 10, 10, 10] {
+        fps_calculate(&mut skip, &fps, false, Duration::from_millis(ms), &mut count, &mut elapsed);
+    }
+    assert_eq!(*fps.read().unwrap(), Some(100));
 }
 
 // Overlap the existing one-time, local IPC lookups with connection setup.

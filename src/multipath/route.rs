@@ -70,7 +70,7 @@ struct Running {
     attach: Option<oneshot::Receiver<Port>>,
     incoming: mpsc::Sender<MediaRoute>,
     outgoing: mpsc::Receiver<MediaRoute>,
-    upload: mpsc::Sender<crate::gaming::Upload>,
+    upload: mpsc::Sender<crate::video_timing::Upload>,
     upload_deadline: Option<Instant>,
     refresh: super::frames::Refresh,
     download: mpsc::Receiver<pipe::Frame>,
@@ -739,17 +739,14 @@ impl Route {
     }
 
     #[cfg(test)]
-    pub fn enqueue(&mut self, msg: &Arc<Message>) -> bool {self.enqueue_timed(msg,None)}
-    pub fn enqueue_timed(&mut self, msg: &Arc<Message>, mut ticket:Option<crate::gaming::Ticket>) -> bool {
-        let Some(job) = self.running.as_mut() else {
-            if let Some(t)=ticket.as_mut(){t.detach();}
-            return false;
-        };
-        if let Err(err) = job.upload.try_send((Arc::clone(msg),ticket)) {
-            if let Some(mut t)=err.into_inner().1 {t.detach();}
-            log::debug!("media: video queue unavailable");
-            return false;
-        }
+    pub fn enqueue(&mut self, msg: &Arc<Message>) -> bool {
+        self.enqueue_timed(msg, &mut None)
+    }
+
+    pub fn enqueue_timed(&mut self, msg: &Arc<Message>, ticket: &mut Option<crate::video_timing::Ticket>) -> bool {
+        let Some(job) = self.running.as_mut() else { return false; };
+        let Ok(slot) = job.upload.try_reserve() else { return false; };
+        slot.send((Arc::clone(msg), ticket.take()));
         job.upload_deadline =
             (job.upload.capacity() == 0).then(|| Instant::now() + Duration::from_millis(350));
         true

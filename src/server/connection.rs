@@ -1,3 +1,4 @@
+use crate::diagnostics::privacy as privacy_event;
 #[cfg(target_os = "windows")]
 use super::login_failure_check::try_acquire_os_credential_login_gate;
 use super::login_failure_check::{
@@ -269,9 +270,9 @@ pub struct ConnInner {
     id: i32,
     tx: Option<Sender>,
     tx_video: Option<Sender>,
-    pub(super) timing: crate::gaming::Tx,
+    pub(super) timing: crate::video_timing::Tx,
     pub(super) wait_for_client: bool,
-    first_encode: Option<Arc<crate::diagnostics::Frame>>,
+    pipeline_sample: Option<Arc<crate::diagnostics::Frame>>,
 }
 
 struct InputMouse {
@@ -386,7 +387,6 @@ impl TerminalUserToken {
     }
 }
 pub struct Connection<'a> {
-    game: crate::gaming::protocol::Guard,
     inner: ConnInner,
     display_idx: usize,
     stream: &'a mut Stream,
@@ -508,7 +508,7 @@ pub struct Connection<'a> {
 
 impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
-        Self { id, tx, tx_video, wait_for_client: false, timing: Default::default(), first_encode: None }
+        Self { id, tx, tx_video, wait_for_client: false, timing: Default::default(), pipeline_sample: None }
     }
 }
 
@@ -527,11 +527,7 @@ impl Subscriber for ConnInner {
                 if video_service::layout_changed() {
                     return;
                 }
-                #[cfg(windows)]
-                let sample = self.first_encode.as_ref();
-                #[cfg(not(windows))]
-                let sample = self.first_encode.take();
-                if let Some(sample) = sample {
+                if let Some(sample) = &self.pipeline_sample {
                     sample.encoded(vf);
                 }
                 true
@@ -651,14 +647,13 @@ impl Connection<'_> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
         let mut conn = Connection {
-            game: Default::default(),
             inner: ConnInner {
                 id,
                 tx: Some(tx),
                 tx_video: Some(tx_video),
                 wait_for_client: false,
                 timing: Default::default(),
-                first_encode: crate::diagnostics::frame(),
+                pipeline_sample: crate::diagnostics::frame(),
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
@@ -830,7 +825,11 @@ impl Connection<'_> {
         }
 
         let mut manual_disconnect = false;
+        let mut video_turn = false;
         loop {
+            // Give queued control a turn between pictures without starving
+            // video when audio or file transfers are continuous.
+            let admit_video = video_turn || rx.is_empty() || conn.media.active();
             let slot = conn.media.wait_for_upload();
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -979,6 +978,7 @@ impl Connection<'_> {
                                 #[cfg(windows)]
                                 if !enabled {
                                     conn.privacy_preparation = None;
+                                    privacy_event::finish("permission", "cancelled");
                                 }
                                 // Keep permission state and runtime state consistent:
                                 // when revoking the permission, try to leave privacy mode first.
@@ -989,8 +989,10 @@ impl Connection<'_> {
                                         if conn_id == conn.inner.id() {
                                             let impl_key =
                                                 privacy_mode::get_cur_impl_key().unwrap_or_default();
+                                            privacy_event::begin(&impl_key, "restore");
                                             let turn_off_res =
                                                 privacy_mode::turn_off_privacy(conn_id, None);
+                                            Self::record_privacy_exit(&turn_off_res);
                                             match turn_off_res {
                                                 Some(Ok(_)) => {
                                                     let msg_out = crate::common::make_privacy_mode_msg(
@@ -1058,6 +1060,12 @@ impl Connection<'_> {
                         ipc::Data::PrivacyModeState((_, state, impl_key)) => {
                             #[cfg(windows)]
                             conn.privacy_preparation.take();
+                            privacy_event::begin(&impl_key, "restore");
+                            let result = match &state {
+                                privacy_mode::PrivacyModeState::OffUnknown => "unknown",
+                                _ => "ok",
+                            };
+                            privacy_event::finish("restore", result);
                             let msg_out = match state {
                                 privacy_mode::PrivacyModeState::OffSucceeded => {
                                     crate::common::make_privacy_mode_msg(
@@ -1151,7 +1159,6 @@ impl Connection<'_> {
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
-                                    if bytes.len()>264 && matches!(&msg_in.union,Some(message::Union::GameStream(_))){continue;}
                                     if !conn.on_message(msg_in).await {
                                         break;
                                     }
@@ -1208,8 +1215,10 @@ impl Connection<'_> {
                 Some((instant, value)) = async {
                     slot.await;
                     rx_video.recv().await
-                } => {
-                    let mut ticket = conn.inner.timing.ticket(instant.into());
+                }, if admit_video => {
+                    video_turn = false;
+                    let mut ticket = matches!(value.union, Some(message::Union::VideoFrame(_)))
+                        .then(|| conn.inner.timing.ticket(instant.into()));
                     #[cfg(windows)]
                     if crate::privacy_mode::queued_before_layout(instant.into()) {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
@@ -1223,9 +1232,7 @@ impl Connection<'_> {
                         }
                     }
                     if conn.media.active() && matches!(&value.union, Some(message::Union::VideoFrame(_))) {
-                        if conn.media.enqueue_timed(&value, Some(conn.inner.timing.ticket(instant.into()))) {
-                            // The upload worker now owns this queue entry.
-                            ticket.detach();
+                        if conn.media.enqueue_timed(&value, &mut ticket) {
                             if let Some(display) = conn.media.take_refresh() {
                                 conn.refresh_video_display(Some(display));
                             }
@@ -1237,14 +1244,14 @@ impl Connection<'_> {
                         }
                         conn.refresh_video_display(None);
                     }
-                    if matches!(value.union, Some(message::Union::VideoFrame(_))) {ticket.start(1, None);}
+                    if let Some(t) = &mut ticket { t.start(1); }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
-                    ticket.sent();
                 },
                 Some((instant, value)) = rx.recv() => {
+                    video_turn = true;
                     let latency = instant.elapsed().as_millis() as i64;
                     #[allow(unused_mut)]
                     let mut msg = value;
@@ -1367,9 +1374,7 @@ impl Connection<'_> {
                 }
                 _ = test_delay_timer.tick() => {
                     if let Ok(q) = video_service::VIDEO_QOS.try_lock() {
-                        let game=q.game.active.as_ref().filter(|s|s.id==id);
-                        crate::diagnostics::host_game(game);
-                        crate::diagnostics::host_rate(game.map_or_else(||q.fps(),|s|s.control.fps), q.viewer_count(), &conn.inner.timing);
+                        crate::diagnostics::host_rate(q.fps(), q.viewer_count(), &conn.inner.timing);
                     }
                     crate::diagnostics::host_tick();
                     if last_recv_time.elapsed() >= SEC30 {
@@ -1414,6 +1419,7 @@ impl Connection<'_> {
             conn.try_empty_file_clipboard();
         }
 
+        privacy_event::finish("prepare", "cancelled");
         if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
             if video_privacy_conn_id == id {
                 // A close without `on_close` would lock only after the outputs are shown again.
@@ -2339,7 +2345,6 @@ impl Connection<'_> {
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
-            game_stream_v1: crate::gaming::host_enabled() && self.authed_conn_type()==Some(AuthConnType::Remote) && Config::get_option("enable-game-stream")!="N",
             media_route_v1: self.media.enabled() && self.authed_conn_type() == Some(AuthConnType::Remote),
             primary_frames_v1: self.authed_conn_type() == Some(AuthConnType::Remote)
                 && self.media.bind_primary(&self.stream),
@@ -3490,18 +3495,6 @@ impl Connection<'_> {
                 return true;
             }
             match msg.union {
-                Some(message::Union::GameStream(m)) => {
-                    if crate::gaming::host_enabled() && self.authed_conn_type()==Some(AuthConnType::Remote) {
-                        let id=self.inner.id;
-                        let enabled=Config::get_option("enable-game-stream")!="N";
-                        let reply={
-                            let mut q=video_service::VIDEO_QOS.lock().unwrap();
-                            let eligible=enabled&&q.game_allowed(id);
-                            self.game.handle(&mut q.game,eligible,id,self.display_idx,&self.inner.timing,m)
-                        };
-                        if let Some(reply)=reply {self.inner.send(reply.into());}
-                    }
-                }
                 Some(message::Union::MediaRoute(control)) => {
                     if self.authed_conn_type() == Some(AuthConnType::Remote) && self.media.receive(control) {
                         self.media.attach_control(&mut self.stream);
@@ -5560,9 +5553,16 @@ impl Connection<'_> {
     }
 
     async fn turn_on_privacy(&mut self, impl_key: String) {
+        let mode = if impl_key.is_empty() {
+            privacy_mode::get_supported_impl(&impl_key)
+        } else {
+            impl_key.clone()
+        };
+        privacy_event::begin(&mode, "on");
         if !self.is_authed_remote_conn() || !self.privacy_mode {
             #[cfg(windows)]
             self.privacy_preparation.take();
+            privacy_event::finish("permission", "denied");
             let msg_out = crate::common::make_privacy_mode_msg(
                 back_notification::PrivacyModeState::PrvOnFailedDenied,
                 impl_key,
@@ -5576,6 +5576,7 @@ impl Connection<'_> {
             Ok(std::task::Poll::Pending) => return,
             Ok(std::task::Poll::Ready(display)) => display,
             Err(error) => {
+                privacy_event::failure("prepare", &error.to_string());
                 const LOG_INTERVAL: Duration = Duration::from_secs(1);
                 hbb_common::throttled_log!(
                     LOG_INTERVAL,
@@ -5594,6 +5595,7 @@ impl Connection<'_> {
         };
 
         let msg_out = if !privacy_mode::is_privacy_mode_supported() {
+            privacy_event::finish("request", "unsupported");
             crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvNotSupported,
                 "Unsupported. 1 Multi-screen is not supported. 2 Please confirm the license is activated.".to_string(),
@@ -5631,12 +5633,14 @@ impl Connection<'_> {
                             5_000,
                         );
                         if err_msg.is_empty() {
+                            privacy_event::finish("capture", "ok");
                             privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
                             crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnSucceeded,
                                 impl_key,
                             )
                         } else {
+                            privacy_event::failure("capture", &err_msg);
                             log::error!(
                                 "Check privacy mode failed: {}, turn off privacy mode.",
                                 &err_msg
@@ -5649,6 +5653,7 @@ impl Connection<'_> {
                             )
                         }
                     } else {
+                        privacy_event::finish("activate", "failed");
                         crate::common::make_privacy_mode_msg(
                             back_notification::PrivacyModeState::PrvOnFailed,
                             impl_key,
@@ -5656,6 +5661,7 @@ impl Connection<'_> {
                     }
                 }
                 Some(Err(e)) => {
+                    privacy_event::failure("activate", &e.to_string());
                     log::error!("Failed to turn on privacy mode. {}", e);
                     if privacy_mode::is_in_privacy_mode() {
                         // Use this connection's ID so a failed request cannot disable another
@@ -5670,18 +5676,20 @@ impl Connection<'_> {
                     )
                 }
                 None => crate::common::make_privacy_mode_msg_with_details(
-                    back_notification::PrivacyModeState::PrvOffFailed,
+                    back_notification::PrivacyModeState::PrvNotSupported,
                     "Not supported".to_string(),
                     impl_key,
                 ),
             }
         };
+        privacy_event::finish("activate", "unsupported");
         self.send(msg_out).await;
     }
 
     async fn turn_off_privacy(&mut self, impl_key: String) {
         #[cfg(windows)]
         if self.privacy_preparation.take().is_some() && !privacy_mode::is_in_privacy_mode() {
+            privacy_event::finish("prepare", "cancelled");
             // The worker cleans up preparation. Restoring an inactive Mode 2 here
             // would unplug all virtual displays and race that cleanup.
             self.send(crate::common::make_privacy_mode_msg(
@@ -5692,6 +5700,8 @@ impl Connection<'_> {
             return;
         }
         let msg_out = if !privacy_mode::is_privacy_mode_supported() {
+            privacy_event::begin(&impl_key, "off");
+            privacy_event::finish("request", "unsupported");
             crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvNotSupported,
                 // This error message is used for magnifier. It is ok to use it here.
@@ -5705,10 +5715,19 @@ impl Connection<'_> {
     }
 
     pub fn turn_off_privacy_to_msg(_conn_id: i32, impl_key: String) -> Message {
-        Self::turn_off_privacy_result_to_msg(
-            privacy_mode::turn_off_privacy(_conn_id, None),
-            impl_key,
-        )
+        let key = privacy_mode::get_cur_impl_key().unwrap_or_else(|| impl_key.clone());
+        privacy_event::begin(&key, if impl_key.is_empty() { "restore" } else { "off" });
+        let result = privacy_mode::turn_off_privacy(_conn_id, None);
+        Self::record_privacy_exit(&result);
+        Self::turn_off_privacy_result_to_msg(result, impl_key)
+    }
+
+    fn record_privacy_exit(result: &Option<hbb_common::ResultType<()>>) {
+        match result {
+            Some(Ok(())) => privacy_event::finish("restore", "ok"),
+            Some(Err(e)) => privacy_event::failure("restore", &e.to_string()),
+            None => privacy_event::finish("restore", "unsupported"),
+        }
     }
 
     fn turn_off_privacy_result_to_msg(
