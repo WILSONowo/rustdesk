@@ -13,6 +13,7 @@ pub(super) struct Check {
     pub reference: Option<Arc<AtomicU32>>,
     permitted: Arc<AtomicBool>,
     recovery: Arc<AtomicBool>,
+    pub primary_lost: Arc<AtomicBool>,
     pub timing: Option<Arc<crate::diagnostics::Frame>>,
 }
 

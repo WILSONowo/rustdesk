@@ -273,7 +273,8 @@ pub(super) async fn monitor(
                             send_proof(&mut proof, round).await?;
                             outstanding = Some((round, Instant::now()));
                         }
-                        if let Some(kind) = recheck.sample(sample, primary, last_direct.elapsed()) {
+                        let available = !check.primary_lost.load(std::sync::atomic::Ordering::Acquire);
+                        if let Some(kind) = recheck.sample(sample, primary.filter(|_| available || recheck.since.is_some()), last_direct.elapsed()) {
                             ready = false;
                             prepared = (kind == Kind::PREPARE).then(Instant::now);
                             decision.worse = 0;
@@ -366,6 +367,74 @@ pub(super) async fn monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Real local QUIC, with a scripted viewer suppressing replies in stages.
+    #[tokio::test]
+    async fn mp71_echo_hold_resume_and_expire() {
+        use super::super::{probe, reseek, transport, Session};
+        let a = probe::tests::candidate().await;
+        let b = probe::tests::candidate().await;
+        let (aa, ba) = (a.address, b.address);
+        let viewer = transport::Identity::new().unwrap();
+        let host = transport::Identity::new().unwrap();
+        let cert = viewer.certificate();
+        let session = Session { viewer: [1; 32], host: [2; 32] };
+        let (left, right) = tokio::join!(
+            transport::primary(a, ba, session, Role::Viewer, viewer, host.certificate()),
+            transport::primary(b, aa, session, Role::Host, host, cert),
+        );
+        let (mut viewer, mut host) = (left.unwrap(), right.unwrap());
+        let (send, mut rx) = mpsc::channel(8);
+        let (tx, mut receive) = mpsc::channel(8);
+        let check = reseek::Check::default();
+        let watch = monitor(Pulse::Datagram(&host.conn), &check, 4, Role::Host, 1,
+            &mut rx, &tx, Some((&mut host.tx, &mut host.rx)));
+        let mut promotions = 0;
+        let mut rescues = 0;
+        let peer = async {
+            let mut echoes = 0;
+            let mut proof = Some((&mut viewer.tx, &mut viewer.rx));
+            let mut buf = [0; 4];
+            let mut used = 0;
+            loop {
+                tokio::select! {
+                    id = read_proof(&mut proof, &mut buf, &mut used) => {
+                        let id = id.unwrap();
+                        if echoes < 2 {
+                            send_proof(&mut proof, id).await.unwrap();
+                            echoes += 1;
+                        }
+                    }
+                    packet = viewer.conn.read_datagram() => {
+                        let packet = packet.unwrap();
+                        if promotions == 0 || (rescues == 1 && promotions == 1) {
+                            viewer.conn.send_datagram(packet).unwrap();
+                        }
+                    }
+                    Some(msg) = receive.recv() => match msg.kind.enum_value().unwrap() {
+                        Kind::PREPARE => {
+                            promotions += 1;
+                            send.send(signal(Kind::READY, 1, 4)).await.unwrap();
+                        }
+                        Kind::RESCUE => {
+                            assert_eq!(echoes, 2);
+                            rescues += 1;
+                        }
+                        Kind::PING => {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            send.send(signal(Kind::PONG, 1, msg.sample)).await.unwrap();
+                        }
+                        _ => panic!("unexpected control"),
+                    }
+                }
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::select! { result = watch => result, _ = peer => panic!("peer stopped") }
+        }).await.unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "media liveness expired");
+        assert_eq!((promotions, rescues), (2, 2));
+    }
 
     #[test]
     fn mp71_missing_pulses_rescue_once_then_reuse_after_two_pairs() {

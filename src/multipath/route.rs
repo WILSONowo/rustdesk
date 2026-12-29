@@ -269,6 +269,9 @@ impl Route {
             && matches!(stream, Stream::Tcp(tcp) if !tcp.primary_connected())
         {
             self.primary_lost = true;
+            if let Some(job) = &self.running {
+                job.check.primary_lost.store(true, std::sync::atomic::Ordering::Release);
+            }
             self.trial = None;
             self.recheck_at = None;
             crate::diagnostics::backup(super::transport::label(self.family));
@@ -877,7 +880,8 @@ impl Route {
                     };
                     match control.kind.enum_value() {
                         Ok(Kind::RESCUE) => {
-                            if self.primary_lost { return Event::Send(self.abort()); }
+                            // The primary may have failed after the monitor queued RESCUE.
+                            // The attached backup can still carry the ordered control stream.
                             control.resume_stream = self.stream_floor;
                             job.upload_deadline = None;
                             self.hold(control.resume_stream);
@@ -911,7 +915,7 @@ impl Route {
     // Do not treat an idle desktop as packet loss. Only retry after an actual route change.
     pub fn retry_primary_frame(&mut self) -> bool {
         let Some((since, mask)) = self.primary_refresh else { return false; };
-        if self.active || self.primary_lost || self.refresh_displays & mask == 0 {
+        if self.active() || self.primary_lost || self.refresh_displays & mask == 0 {
             self.primary_refresh = None;
             return false;
         }
@@ -1031,6 +1035,23 @@ mod tests {
         .unwrap();
         assert!(view.active());
         (view, host)
+    }
+
+    #[test]
+    fn mp71_primary_refresh_during_hold_requires_a_fresh_key() {
+        let mut view = Route::new(Role::Viewer, None);
+        view.active = true;
+        assert!(view.accepts(0, true, true));
+        view.hold(8);
+        assert!(!view.active());
+        assert!(!view.accepts(0, true, true));
+        assert!(!view.accepts(0, false, false));
+        view.primary_refresh = Some((Instant::now() - Duration::from_secs(1), 1));
+        assert!(view.retry_primary_frame());
+        assert!(view.accepts(0, false, true));
+        view.holding = false;
+        assert!(!view.accepts(0, true, false));
+        assert!(view.accepts(0, true, true));
     }
 
     #[test]
