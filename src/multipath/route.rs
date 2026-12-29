@@ -39,6 +39,8 @@ pub(crate) struct Route {
     retiring: Option<Running>,
     latest: u64,
     last_open: Option<Instant>,
+    fast_after_key: bool,
+    last_fast: Option<Instant>,
     recheck_at: Option<Instant>,
     continue_search: bool,
     failures: u8,
@@ -50,6 +52,8 @@ pub(crate) struct Route {
     retry_at: Option<Instant>,
     prepared: bool,
     active: bool,
+    holding: bool,
+    stream_floor: u64,
     primary_lost: bool,
     key_deadline: Option<(Instant, bool)>,
     family: u32,
@@ -147,6 +151,8 @@ impl Route {
             retiring: None,
             latest: 0,
             last_open: None,
+            fast_after_key: false,
+            last_fast: None,
             recheck_at: None,
             continue_search: false,
             failures: 0,
@@ -158,6 +164,8 @@ impl Route {
             retry_at: None,
             prepared: false,
             active: false,
+            holding: false,
+            stream_floor: 0,
             primary_lost: false,
             key_deadline: None,
             family: 0,
@@ -235,7 +243,7 @@ impl Route {
         self.policy.is_some() || self.split
     }
     pub fn active(&self) -> bool {
-        self.active
+        self.active && !self.holding
     }
 
     pub fn attach_control(&mut self, stream: &mut Stream) {
@@ -361,6 +369,7 @@ impl Route {
         let Some(policy) = self.policy.clone() else {
             return;
         };
+        self.fast_after_key = false;
         self.latest = attempt;
         self.attempt = attempt;
         self.last_open = Some(Instant::now());
@@ -374,7 +383,7 @@ impl Route {
     }
 
     fn can_upgrade(&self) -> bool {
-        self.active
+        self.active()
             && !self.primary_lost
             && self.retiring.is_none()
             && matches!(self.family, relay::ALTERNATE | super::quic_relay::FAMILY)
@@ -438,6 +447,8 @@ impl Route {
         }
         let old = self.running.replace(trial.job);
         self.attempt = trial.number;
+        self.stream_floor = 0;
+        crate::diagnostics::media_mark(self.attempt, family, "ready");
         self.refresh_displays |= self.direct_displays;
         self.direct_displays = 0;
         self.family = family;
@@ -508,7 +519,8 @@ impl Route {
         attempt: u64,
         check: reseek::Check,
     ) -> Running {
-        let status = check.clone();
+        let mut status = check.clone();
+        status.timing = crate::diagnostics::frame();
         let (incoming, mut inputs) = mpsc::channel(8);
         let (outputs, outgoing) = mpsc::channel(8);
         let (upload, frames) = mpsc::channel(3);
@@ -522,7 +534,11 @@ impl Route {
             let handshake = policy.establish(offer, attempt, &status, &mut inputs, &outputs);
             match timeout(Duration::from_secs(15), handshake).await {
                 Ok(Ok((link, backup_control))) => {
-                    if let Some(t) = timing { t.authenticated(); }
+                    let family = link.family();
+                    if let Some(t) = &timing {
+                        t.authenticated();
+                        t.media_mark(attempt, family, "auth", started.elapsed().as_millis() as u32);
+                    }
                     let backup = if backup_control {
                         let (port, tunnel) = Port::pair();
                         if offer_port.send(port).is_err() {
@@ -550,6 +566,17 @@ impl Route {
                     )
                     .await
                     {
+                        if let Some(t) = &timing {
+                            let stage = match e.to_string().as_str() {
+                                "media liveness expired" => "silent",
+                                "media path degraded" => "quality",
+                                "video queue stalled" => "queue",
+                                "media switch not confirmed" => "switch_timeout",
+                                _ if e.is::<tokio::time::error::Elapsed>() => "stream_timeout",
+                                _ => "transport",
+                            };
+                            t.media_mark(attempt, family, stage, 0);
+                        }
                         log::debug!("media: worker ended on attempt {attempt} ({e})");
                     }
                 }
@@ -628,6 +655,10 @@ impl Route {
             return false;
         }
         if matches!(kind, Ok(Kind::CLOSE | Kind::FALLBACK)) {
+            if self.running.is_some() {
+                crate::diagnostics::media_mark(self.attempt, self.family,
+                    if kind == Ok(Kind::CLOSE) { "peer_close" } else { "peer_fallback" });
+            }
             return self.stop();
         }
         let Some(job) = self.running.as_ref() else {
@@ -635,14 +666,20 @@ impl Route {
         };
         let ready = self.role == Role::Host
             && self.prepared
-            && !self.active
+            && (!self.active || self.holding)
             && kind == Ok(Kind::READY)
             && msg.families == self.family;
+        let hold = self.role == Role::Viewer && self.active && !self.holding
+            && job.check.recovery() && kind == Ok(Kind::RESCUE);
+        let floor = msg.resume_stream;
         if job.incoming.try_send(msg).is_err() {
             job.task.abort();
             return false;
         }
+        if hold { self.hold(floor); }
         if ready {
+            self.holding = false;
+            crate::diagnostics::media_mark(self.attempt, self.family, "ready");
             self.active = true;
             crate::diagnostics::switched(super::transport::label(self.family));
             log::info!(
@@ -651,6 +688,24 @@ impl Route {
             );
         }
         ready
+    }
+
+    // A RESCUE is ordered with primary video. Keep the same QUIC worker,
+    // crypto context and control channel. Only READY can re-enable video.
+    fn hold(&mut self, floor: u64) {
+        self.holding = true;
+        self.stream_floor = floor;
+        self.prepared = false;
+        self.key_deadline = None;
+        self.recheck_at = None;
+        self.trial = None;
+        if self.direct_displays != 0 {
+            self.primary_refresh = Some((Instant::now(), self.direct_displays));
+            self.refresh_displays |= self.direct_displays;
+            self.direct_displays = 0;
+        }
+        crate::diagnostics::media_mark(self.attempt, self.family, "rescue");
+        log::info!("media: temporary primary video attempt={}", self.attempt);
     }
 
     fn stop(&mut self) -> bool {
@@ -662,8 +717,11 @@ impl Route {
         self.retiring = None;
         self.recheck_at = None;
         self.searches = 0;
+        self.holding = false;
+        self.stream_floor = 0;
         let was_active = self.active;
         if was_active {
+            crate::diagnostics::media_mark(self.attempt, self.family, "fallback");
             crate::diagnostics::fallback();
         }
         self.active = false;
@@ -686,6 +744,8 @@ impl Route {
                 self.failures.saturating_add(1)
             };
             self.retry_at = Some(Instant::now() + reseek::retry(self.failures, false));
+            self.fast_after_key = was_active && job.check.recovery() && self.continue_search
+                && self.last_fast.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
         }
         if was_active {
             if self.primary_lost {
@@ -722,12 +782,12 @@ impl Route {
     }
 
     pub fn media_rtt(&self) -> Option<u32> {
-        if !self.active { return None; }
+        if !self.active() { return None; }
         self.running.as_ref()?.refresh.media_rtt()
     }
 
     pub fn video_delay(&self, rtt_ms: u32) -> u32 {
-        if self.active && self.running.as_ref().is_some_and(|job| job.refresh.congested()) {
+        if self.active() && self.running.as_ref().is_some_and(|job| job.refresh.congested()) {
             rtt_ms.saturating_add(150)
         } else {
             rtt_ms
@@ -745,7 +805,12 @@ impl Route {
 
     pub fn enqueue_timed(&mut self, msg: &Arc<Message>, ticket: &mut Option<crate::video_timing::Ticket>) -> bool {
         let Some(job) = self.running.as_mut() else { return false; };
-        let Ok(slot) = job.upload.try_reserve() else { return false; };
+        let Ok(slot) = job.upload.try_reserve() else {
+            crate::diagnostics::media_mark(self.attempt, self.family, "upload_full");
+            return false;
+        };
+        // One accepted video record opens exactly one uni stream (including resets).
+        self.stream_floor += 1;
         slot.send((Arc::clone(msg), ticket.take()));
         job.upload_deadline =
             (job.upload.capacity() == 0).then(|| Instant::now() + Duration::from_millis(350));
@@ -760,6 +825,7 @@ impl Route {
 
     fn key_timeout(&mut self, retried: bool) -> Event {
         if retried && !self.primary_lost {
+            crate::diagnostics::media_mark(self.attempt, self.family, "key_timeout");
             log::info!("media: no keyframe after refresh, reverting");
             return Event::Send(self.abort());
         }
@@ -806,10 +872,16 @@ impl Route {
                     } else { pending().await }
                 } => return self.key_timeout(retry),
                 signal = job.outgoing.recv() => {
-                    let Some(control) = signal else {
+                    let Some(mut control) = signal else {
                         return Event::Send(self.abort());
                     };
                     match control.kind.enum_value() {
+                        Ok(Kind::RESCUE) => {
+                            if self.primary_lost { return Event::Send(self.abort()); }
+                            control.resume_stream = self.stream_floor;
+                            job.upload_deadline = None;
+                            self.hold(control.resume_stream);
+                        }
                         Ok(Kind::PREPARE) => {
                             crate::diagnostics::media_phase(false);
                             self.prepared = true;
@@ -817,6 +889,8 @@ impl Route {
                         }
                         Ok(Kind::READY) => {
                             crate::diagnostics::media_phase(true);
+                            crate::diagnostics::media_mark(self.attempt, control.families, "ready");
+                            self.holding = false;
                             self.active = true;
                             self.key_deadline = Some((Instant::now() + Duration::from_millis(1500), false));
                             self.family = control.families;
@@ -826,7 +900,8 @@ impl Route {
                     }
                     return Event::Send(Self::wrap(control));
                 }
-                Some((frame, size)) = job.download.recv(), if self.role == Role::Viewer && self.active => {
+                Some((frame, size, stream)) = job.download.recv(), if self.role == Role::Viewer && self.active => {
+                    if self.holding || stream < self.stream_floor { continue; }
                     return Event::Frame(frame, size);
                 }
             }
@@ -856,11 +931,12 @@ impl Route {
             return direct;
         }
         if direct {
-            if !self.active {
+            if !self.active() {
                 return false;
             }
             if key {
                 if self.direct_displays == 0 || self.retiring.is_some() {
+                    crate::diagnostics::media_mark(self.attempt, self.family, "key");
                     crate::diagnostics::switched(super::transport::label(self.family));
                 }
                 self.primary_refresh = None;
@@ -871,6 +947,22 @@ impl Route {
             self.direct_displays & mask != 0
         } else {
             if key {
+                if self.refresh_displays & mask != 0 {
+                    crate::diagnostics::media_mark(self.attempt, 0, "primary_key");
+                    // Only advance the existing retry. A new generation, a lost
+                    // primary or a policy change must not create a second job.
+                    if std::mem::take(&mut self.fast_after_key) && !self.primary_lost {
+                        if let (Some(retry), Some(open)) = (&mut self.retry_at, self.last_open) {
+                            let now = Instant::now();
+                            let at = (now + Duration::from_secs(1)).max(open + Duration::from_secs(6));
+                            if at < *retry {
+                                *retry = at;
+                                self.last_fast = Some(now);
+                                crate::diagnostics::media_mark(self.attempt, 0, "fast_retry");
+                            }
+                        }
+                    }
+                }
                 self.refresh_displays &= !mask;
             }
             (self.direct_displays | self.refresh_displays) & mask == 0
@@ -988,6 +1080,8 @@ mod tests {
         assert!(view.accepts(0, false, true));
         assert!(view.accepts(0, false, false));
         assert_eq!(view.label(), "Relay");
+        assert!(view.last_fast.is_some());
+        assert!(view.retry_at.unwrap() <= Instant::now() + Duration::from_secs(6));
     }
 
     // Measure the encrypted transport only. The synthetic frame payload is not decoded.

@@ -144,6 +144,8 @@ struct Detail {
     ready_ms: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     privacy: Vec<privacy::Event>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    media: Vec<MediaMark>,
     windows: Vec<Window>,
 }
 
@@ -261,6 +263,8 @@ pub(crate) struct Frame {
     submitted: AtomicU32,
     painted: AtomicU32,
     authenticated: AtomicU32,
+    media: Mutex<Vec<MediaMark>>,
+    await_submit: std::sync::atomic::AtomicBool,
     playback: Mutex<Playback>,
     pipeline: Mutex<Samples>,
     encoded: OnceLock<Encoded>,
@@ -419,7 +423,43 @@ pub(crate) fn playback_cost(wait:Option<u32>, decode:Option<u32>, media:Option<u
     });
 }
 
+#[derive(Clone, Serialize)]
+struct MediaMark {
+    attempt: u64,
+    ms: u32,
+    family: u32,
+    stage: &'static str,
+    value: u32,
+}
+
+pub(crate) fn media_mark(attempt: u64, family: u32, stage: &'static str) {
+    if let Some(frame) = frame() { frame.media_mark(attempt, family, stage, 0); }
+}
+
 impl Frame {
+    pub(crate) fn media_mark(&self, attempt: u64, family: u32, stage: &'static str, value: u32) {
+        let mut events = self.media.lock().unwrap();
+        if events.len() == 24 { events.remove(0); }
+        events.push(MediaMark { attempt, family, stage, ms: elapsed(self.start), value });
+        if matches!(stage, "key" | "primary_key") {
+            self.await_submit.store(true, Ordering::Release);
+        }
+    }
+
+    // The first callback after accepting a keyframe. Other displays may also
+    // submit frames, so this does not claim to measure physical presentation.
+    fn after_key(&self) {
+        if !self.await_submit.swap(false, Ordering::AcqRel) { return; }
+        let mut events = self.media.lock().unwrap();
+        if let Some(mut mark) = events.iter().rev()
+            .find(|e| matches!(e.stage, "key" | "primary_key")).cloned() {
+            mark.stage = "submit";
+            mark.ms = elapsed(self.start);
+            if events.len() == 24 { events.remove(0); }
+            events.push(mark);
+        }
+    }
+
     pub(crate) fn authenticated(&self) { self.mark(&self.authenticated); }
 
     pub(crate) fn processing(&self, init: Option<Duration>, work: Duration,
@@ -443,6 +483,7 @@ impl Frame {
     }
 
     pub(crate) fn playback_result(&self, submitted: bool, skipped: bool) {
+        if submitted && self.await_submit.load(Ordering::Acquire) { self.after_key(); }
         let mut v = self.playback.lock().unwrap();
         if v.decoded < 1_000_000 {
             v.decoded += 1;
@@ -595,6 +636,8 @@ impl Trace {
                 submitted: 0.into(),
                 painted: 0.into(),
                 authenticated: 0.into(),
+                media: Default::default(),
+                await_submit: Default::default(),
                 playback: Mutex::default(),
                 pipeline: Mutex::default(),
                 encoded: OnceLock::new(),
@@ -644,6 +687,7 @@ impl Trace {
                 r.acceleration = c.acceleration;
             }
         }
+        r.detail.media = self.frame.media.lock().unwrap().clone();
         r.duration_ms = elapsed(self.start).max(1);
         r.detail.authenticated_ms = read(&self.frame.authenticated).filter(|ms| *ms <= r.duration_ms);
         self.last_upload = Instant::now();

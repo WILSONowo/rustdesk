@@ -49,6 +49,7 @@ impl Policy {
             families,
             adaptive_probe: true,
             mp3: true,
+            recovery: true,
             quic_key: if self.quic && !background {
                 relay_identity.public()
             } else {
@@ -274,6 +275,7 @@ impl Policy {
                         .set_max_concurrent_uni_streams(super::frames::LIMIT.into());
                 }
                 link.frame_streams = true;
+                check.enable_recovery(peer.recovery);
                 hbb_common::log::debug!("media: negotiated independent video streams");
             }
         }
@@ -444,7 +446,7 @@ mod tests {
                 stream.finish().unwrap();
             }
             for pts in [2, 3, 4] {
-                let (vf, _) = rx.recv().await.unwrap();
+                let (vf, _, _) = rx.recv().await.unwrap();
                 assert_eq!(vf.vp9s().frames[0].pts, pts);
             }
             let mut invalid = host.conn.open_uni().await.unwrap();

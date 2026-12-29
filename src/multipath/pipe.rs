@@ -20,7 +20,7 @@ pub(super) const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub(super) const MAX_DISPLAYS: usize = 64;
 pub(super) const STALL: Duration = Duration::from_millis(900);
 
-pub(super) type Frame = (VideoFrame, usize);
+pub(super) type Frame = (VideoFrame, usize, u64);
 
 pub(super) async fn serve(
     link: Link,
@@ -39,9 +39,23 @@ pub(super) async fn serve(
     match link {
         Link::Direct(mut link) => {
             let pulse = quality::Pulse::Datagram(&link.conn);
+            if check.recovery() {
+                link.tx.set_priority(6)?;
+                let proof = Some((&mut link.tx, &mut link.rx));
+                return tokio::select! {
+                    result = control::run(&link.conn, role, backup) => result,
+                    result = quality::monitor(pulse, check, family, role, attempt, incoming, outgoing, proof) => result,
+                    result = async {
+                        match role {
+                            Role::Host => frames::send(&link.conn, upload, refresh).await,
+                            Role::Viewer => frames::receive(&link.conn, download, refresh).await,
+                        }
+                    } => result,
+                };
+            }
             tokio::select! {
                 result = control::run(&link.conn,role,backup) => result,
-                result = quality::monitor(pulse, check, family, role, attempt, incoming, outgoing) => result,
+                result = quality::monitor(pulse, check, family, role, attempt, incoming, outgoing, None) => result,
                 result = async {
                     match role {
                         Role::Host if link.frame_streams => frames::send(&link.conn, upload, refresh).await,
@@ -65,7 +79,7 @@ pub(super) async fn serve(
             let (inbound, recv) = mpsc::channel(4);
             let pulse = quality::Pulse::Stream(send, recv);
             tokio::select! {
-                result = quality::monitor(pulse, check, family, role, attempt, incoming, outgoing) => result,
+                result = quality::monitor(pulse, check, family, role, attempt, incoming, outgoing, None) => result,
                 result = send_frames(&mut writer, upload, Some(outbound),copy_out) => result,
                 result = read_frames(&mut reader, (role == Role::Viewer).then_some(download), Some(inbound),copy_in) => result,
             }
@@ -183,7 +197,7 @@ async fn read_frames(
             ensure!((1..=MAX_FRAME).contains(&size), "invalid video length");
             let mut body = vec![0; size];
             rx.read_exact(&mut body).await?;
-            Ok::<_, hbb_common::anyhow::Error>((decode(body.into())?, size))
+            Ok::<_, hbb_common::anyhow::Error>((decode(body.into())?, size, 0))
         })
         .await??;
         // A retransmission may unblock several complete frames together.
@@ -221,7 +235,7 @@ mod tests {
         let task = tokio::spawn(async move { read_frames(&mut rx, Some(send), None, None).await });
         for pts in 1..=4 {
             tokio::task::yield_now().await;
-            let (frame, _) = timeout(Duration::from_secs(1), recv.recv())
+            let (frame, _, _) = timeout(Duration::from_secs(1), recv.recv())
                 .await
                 .unwrap()
                 .unwrap();

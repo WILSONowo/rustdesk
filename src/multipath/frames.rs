@@ -251,7 +251,7 @@ async fn read(stream: &mut RecvStream) -> ResultType<Delivery> {
                     "incomplete video frame"
                 );
                 let len = bytes.len();
-                return Ok(Delivery::Frame((pipe::decode(bytes.into())?, len)));
+                return Ok(Delivery::Frame((pipe::decode(bytes.into())?, len, stream.id().index())));
             }
             Ok(Some(n)) => {
                 ensure!(n != 0, "empty QUIC read");
@@ -285,9 +285,18 @@ pub(super) async fn receive(conn: &Connection, output: mpsc::Sender<Frame>, refr
             Delivery::Reset(code) => gaps.skip(code, Instant::now())?,
             Delivery::Frame(frame) if gaps.accepts(&frame.0) => {
                 refresh.2.store(conn.rtt().as_millis().min(60000) as usize + 1, Ordering::Relaxed);
-                output
-                    .send_timeout(frame, Duration::from_millis(120))
-                    .await?;
+                // A retransmission can deliver multiple records at once. Keep the
+                // same queue and deadline for healthy playback, with one extra
+                // scheduling turn for a full queue. Never skip a dependent frame.
+                if let Err(err) = output.send_timeout(frame, Duration::from_millis(120)).await {
+                    match err {
+                        mpsc::error::SendTimeoutError::Timeout(frame) => {
+                            output.send_timeout(frame, Duration::from_millis(80)).await
+                                .map_err(|_| hbb_common::anyhow::anyhow!("video queue stalled"))?;
+                        }
+                        mpsc::error::SendTimeoutError::Closed(_) => return Ok(()),
+                    }
+                }
             }
             Delivery::Frame(_) => (),
         }

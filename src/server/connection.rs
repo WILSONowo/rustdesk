@@ -1208,7 +1208,7 @@ impl Connection<'_> {
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
-                    if msg.media_route().kind.enum_value() == Ok(media_route::Kind::FALLBACK) {
+                    if matches!(msg.media_route().kind.enum_value(), Ok(media_route::Kind::FALLBACK | media_route::Kind::RESCUE)) {
                         conn.refresh_video_display(None);
                     }
                 }

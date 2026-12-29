@@ -155,20 +155,30 @@ async fn worker() {
             continue;
         }
         let Some(client) = client() else { continue };
-        let request = client
-            .post(ENDPOINT)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send();
-        tokio::pin!(request);
+        // Older collectors reject unknown detail keys. Keep their existing
+        // samples until the next server upgrade without retrying outages.
+        let mut body = body;
         let ok = loop {
-            tokio::select! {
-                response = &mut request => break response.is_ok_and(|r| r.status().is_success()),
-                _ = WAKE.notified() => if generation.process != epoch() { break false; },
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                    if begin() != Some(generation) { break false; }
+            let request = client.post(ENDPOINT)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone()).send();
+            tokio::pin!(request);
+            let status = loop {
+                tokio::select! {
+                    response = &mut request => break response.ok().map(|r| r.status()),
+                    _ = WAKE.notified() => if generation.process != epoch() { break None; },
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                        if begin() != Some(generation) { break None; }
+                    }
                 }
+            };
+            if status != Some(reqwest::StatusCode::BAD_REQUEST) {
+                break status.is_some_and(|s| s.is_success());
             }
+            let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&body) else { break false };
+            if json["detail"].as_object_mut().and_then(|d| d.remove("media")).is_none()
+                || !confirmed(generation).await { break false; }
+            body = json.to_string().into_bytes();
         };
         failures = if ok { 0 } else { (failures + 1).min(6) };
         // Never retry an old event. A subsequent cumulative sample replaces it.

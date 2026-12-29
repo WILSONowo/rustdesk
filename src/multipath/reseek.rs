@@ -12,6 +12,8 @@ pub(super) struct Check {
     pub rtt_ms: Arc<AtomicU32>,
     pub reference: Option<Arc<AtomicU32>>,
     permitted: Arc<AtomicBool>,
+    recovery: Arc<AtomicBool>,
+    pub timing: Option<Arc<crate::diagnostics::Frame>>,
 }
 
 impl Check {
@@ -20,6 +22,20 @@ impl Check {
             previous: generation,
             reference: Some(self.rtt_ms.clone()),
             ..Default::default()
+        }
+    }
+
+    pub fn enable_recovery(&self, yes: bool) {
+        self.recovery.store(yes, Ordering::Release);
+    }
+
+    pub fn recovery(&self) -> bool {
+        self.recovery.load(Ordering::Acquire)
+    }
+
+    pub fn mark(&self, attempt: u64, family: u32, stage: &'static str, age: Duration) {
+        if let Some(t) = &self.timing {
+            t.media_mark(attempt, family, stage, age.as_millis().min(60000) as u32);
         }
     }
 

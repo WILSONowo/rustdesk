@@ -1030,6 +1030,8 @@ message MediaRoute {
     FALLBACK = 8;
     CLOSE = 9;
     PRIMARY_FRAMES = 10;
+    // Move video to the primary while keeping this authenticated path for recheck.
+    RESCUE = 11;
   }
   Kind kind = 1;
   bytes nonce = 2;
@@ -1048,6 +1050,9 @@ message MediaRoute {
   // A nonzero value asks for a direct-only background check while keeping
   // this authenticated relay generation active.
   uint64 previous = 13;
+  bool recovery = 14;
+  // First independent frame stream allowed after RESCUE.
+  uint64 resume_stream = 15;
 }
 
 // Opt-in only after authenticated remote desktop login, using relative durations.

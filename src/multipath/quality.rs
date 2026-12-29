@@ -152,6 +152,54 @@ impl Pulse<'_> {
     }
 }
 
+type Proof<'a> = (&'a mut quinn::SendStream, &'a mut quinn::RecvStream);
+
+// The preface stream is idle only when both peers use independent video
+// streams. read() is cancel safe. Keep partial tokens across select turns.
+async fn read_proof(proof: &mut Option<Proof<'_>>, token: &mut [u8; 4], used: &mut usize) -> ResultType<u32> {
+    let Some((_, rx)) = proof else { return std::future::pending().await };
+    while *used < token.len() {
+        *used += rx.read(&mut token[*used..]).await?.ok_or_else(|| anyhow!("proof closed"))?;
+    }
+    *used = 0;
+    Ok(u32::from_be_bytes(*token))
+}
+
+async fn send_proof(proof: &mut Option<Proof<'_>>, round: u32) -> ResultType<()> {
+    if let Some((tx, _)) = proof {
+        tokio::time::timeout(Duration::from_millis(100), tx.write_all(&round.to_be_bytes())).await??;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Recheck {
+    since: Option<Instant>,
+    good: u8,
+    missing: u8,
+}
+
+impl Recheck {
+    fn sample(&mut self, direct: Option<Duration>, primary: Option<Duration>, silence: Duration) -> Option<Kind> {
+        if let Some(start) = self.since {
+            let stable = matches!((direct, primary), (Some(d), Some(p))
+                if d <= p + (p / 6).max(Duration::from_millis(6)));
+            self.good = if stable { self.good + 1 } else { 0 };
+            if self.good >= 2 && start.elapsed() >= PERIOD * 2 {
+                *self = Self::default();
+                return Some(Kind::PREPARE);
+            }
+        } else {
+            self.missing = if direct.is_none() { self.missing.saturating_add(1) } else { 0 };
+            if self.missing >= 3 && silence >= Duration::from_millis(950) && primary.is_some() {
+                self.since = Some(Instant::now());
+                return Some(Kind::RESCUE);
+            }
+        }
+        None
+    }
+}
+
 pub(super) async fn monitor(
     mut pulse: Pulse<'_>,
     check: &super::reseek::Check,
@@ -160,6 +208,7 @@ pub(super) async fn monitor(
     attempt: u64,
     rx: &mut mpsc::Receiver<MediaRoute>,
     tx: &mpsc::Sender<MediaRoute>,
+    mut proof: Option<Proof<'_>>,
 ) -> ResultType<()> {
     let mut timer = interval(PERIOD);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -177,10 +226,30 @@ pub(super) async fn monitor(
     let mut ready = false;
     let mut last_relay_ping = 0;
     let mut accelerated = 0;
+    let capable = proof.is_some();
+    let mut token = [0; 4];
+    let mut used = 0;
+    let mut outstanding = None;
+    let mut last_echo = 0;
+    let mut last_ping = sent;
+    let mut recheck = Recheck::default();
+    let mut tick = sent;
+    let mut grace = false;
+    let mut activated = false;
     loop {
         tokio::select! {
             _ = timer.tick() => {
-                ensure!(last_direct.elapsed() < DEAD, "media liveness expired");
+                let rescuable = capable && activated;
+                let late = tick.elapsed() > PERIOD * 2;
+                if late && rescuable {
+                    check.mark(attempt, family, "scheduler", tick.elapsed());
+                }
+                tick = Instant::now();
+                // Allow the receive branches one turn to drain a scheduler stall.
+                let expired = last_direct.elapsed() >= if rescuable { DEAD * 2 } else { DEAD };
+                ensure!(!expired || (rescuable && late && !grace), "media liveness expired");
+                grace = expired;
+                if grace { continue; }
                 if role == Role::Viewer {
                     continue;
                 }
@@ -197,13 +266,29 @@ pub(super) async fn monitor(
                     let primary = relay.take().or_else(|| (!decision.selected).then(|| sent.elapsed()));
                     check.record(direct);
                     let baseline = check.baseline(primary, decision.selected);
-                    match decision.sample(direct.take(), baseline) {
-                        Action::Promote => {
-                            prepared = Some(Instant::now());
-                            tx.try_send(signal(Kind::PREPARE, attempt, family))?;
+                    let sample = direct.take();
+                    if rescuable && (ready || recheck.since.is_some()) {
+                        ensure!(recheck.since.is_none_or(|t| t.elapsed() < DEAD * 2), "media path degraded");
+                        if sample.is_none() && outstanding.is_none_or(|(_, t): (u32, Instant)| t.elapsed() >= PERIOD * 2) {
+                            send_proof(&mut proof, round).await?;
+                            outstanding = Some((round, Instant::now()));
                         }
-                        Action::Retire => bail!("media path degraded"),
-                        Action::Wait => {}
+                        if let Some(kind) = recheck.sample(sample, primary, last_direct.elapsed()) {
+                            ready = false;
+                            prepared = (kind == Kind::PREPARE).then(Instant::now);
+                            decision.worse = 0;
+                            tx.try_send(signal(kind, attempt, family))?;
+                        }
+                    }
+                    if !rescuable || (ready && sample.is_some()) {
+                        match decision.sample(sample, baseline) {
+                            Action::Promote => {
+                                prepared = Some(Instant::now());
+                                tx.try_send(signal(Kind::PREPARE, attempt, family))?;
+                            }
+                            Action::Retire => bail!("media path degraded"),
+                            Action::Wait => {}
+                        }
                     }
                 }
                 // Idle connections should not keep a second path alive indefinitely.
@@ -213,6 +298,22 @@ pub(super) async fn monitor(
                 pulse.send(round)?;
                 tx.try_send(signal(Kind::PING, attempt, round))?;
             }
+            echo = read_proof(&mut proof, &mut token, &mut used) => {
+                let id = echo?;
+                if role == Role::Host {
+                    if let Some((_, start)) = outstanding.filter(|(n, _)| *n == id) {
+                        outstanding = None;
+                        if start.elapsed() < PERIOD * 2 && last_direct <= start {
+                            check.mark(attempt, family, "proof", last_direct.elapsed());
+                            last_direct = Instant::now();
+                        }
+                    }
+                } else if id > last_echo && id < (1 << 31) {
+                    last_echo = id;
+                    send_proof(&mut proof, id).await?;
+                    last_direct = Instant::now();
+                }
+            }
             packet = pulse.receive() => {
                 let id = packet?;
                 if role == Role::Host {
@@ -220,7 +321,8 @@ pub(super) async fn monitor(
                         direct = Some(sent.elapsed());
                         last_direct = Instant::now();
                     }
-                } else if accept_ping(id, round, last_direct.elapsed()) {
+                } else if accept_ping(id, round, last_ping.elapsed()) {
+                    last_ping = Instant::now();
                     round = id;
                     last_direct = Instant::now();
                     pulse.send(id)?;
@@ -236,6 +338,7 @@ pub(super) async fn monitor(
                         last_relay_ping = msg.sample;
                         tx.try_send(signal(Kind::PONG, attempt, last_relay_ping))?;
                     }
+                    (Role::Viewer, Ok(Kind::RESCUE)) if capable && ready => ready = false,
                     (Role::Viewer, Ok(Kind::PREPARE)) if !ready => {
                         ensure!(family == msg.families, "media address family mismatch");
                         ready = true;
@@ -250,6 +353,7 @@ pub(super) async fn monitor(
                 }
             }
         }
+        activated |= ready;
         if role == Role::Host && round != accelerated && !decision.selected
             && early_check(family, round, direct, relay)
         {
@@ -262,6 +366,21 @@ pub(super) async fn monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mp71_missing_pulses_rescue_once_then_reuse_after_two_pairs() {
+        let mut state = Recheck::default();
+        let good = Some(Duration::from_millis(30));
+        for _ in 0..4 {
+            assert_eq!(state.sample(None, good, PERIOD), None); // recent reliable proof
+        }
+        assert_eq!(state.sample(None, good, PERIOD * 3), Some(Kind::RESCUE));
+        state.since = Some(Instant::now() - PERIOD * 3);
+        assert_eq!(state.sample(good, good, PERIOD), None);
+        assert_eq!(state.sample(None, good, PERIOD), None);
+        assert_eq!(state.sample(good, good, PERIOD), None);
+        assert_eq!(state.sample(good, good, PERIOD), Some(Kind::PREPARE));
+    }
 
     #[test]
     fn mp65_pair_can_accelerate_only_authenticated_direct_startup() {
