@@ -891,7 +891,8 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
   ], ownedActionIds: _kToolbarImageQualityActionIds);
 }
 
-Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi) async {
+Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi,
+    {ValueChanged<int>? onLoaded}) async {
   if (ffi.connType != ConnType.defaultConn ||
       versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0) return [];
   final sid = ffi.sessionId;
@@ -904,12 +905,18 @@ Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi) async {
   }
   final current = int.tryParse(await bind.sessionGetOption(
           sessionId: sid, arg: 'rev-fps-limit') ?? '') ?? 0;
+  onLoaded?.call(current);
   const options = [0, 30, 60, 90, 120];
   final selected = options.contains(current) ? '$current' : 'custom';
   return [
     for (final fps in options)
       TRadioMenu<String>(
-          child: Text(fps == 0 ? "${translate('FPS')} · ${translate('Auto')}" : '$fps FPS'),
+          child: fps == 0
+              ? Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text("${translate('FPS')} · "),
+                  optionHelpLabel('Auto', 'frame-rate-help'),
+                ])
+              : Text('$fps FPS'),
           value: '$fps',
           groupValue: selected,
           onChanged: (_) => bind.sessionSetCustomFps(sessionId: sid, fps: fps)),

@@ -853,6 +853,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("tcp-punch-tip", "首次连接时尝试通过 TCP 打洞直连。关闭后仍可使用其他允许的连接方式。"),
         ("udp-punch-tip", "首次连接时尝试 UDP 直连。服务器支持时，会验证 IPv4 端口映射并尝试预测规律变化的端口。失败后可回退到中继。"),
         ("ipv6-punch-tip", "双方都有可用的 IPv6 和 UDP 时，尝试通过 IPv6 直连。关闭此项不影响服务器域名的 IPv6 解析。"),
+        ("frame-rate-help", "实际帧率取决于两端屏幕、设备性能和网络状况。"),
         ("privacy-overlay-help", "在被控端的物理屏幕上显示遮罩，远程端仍能看到原桌面。保留当前显示器布局。"),
         ("privacy-virtual-help", "切换到虚拟显示器，并暂时停用物理显示器。分辨率和窗口位置可能变化，退出时会尝试恢复。"),
         ("privacy-linux-help", "在被控端将本地显示输出变黑，远程端继续显示桌面。"),

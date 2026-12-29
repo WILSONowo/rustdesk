@@ -314,6 +314,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("tcp-punch-tip", "Try TCP hole punching on the initial connection. Other permitted transports remain available."),
         ("udp-punch-tip", "Try a direct UDP connection. With a supported server, verify IPv4 mappings and try a predictable port change before falling back to relay."),
         ("ipv6-punch-tip", "Try direct IPv6 when both devices have usable IPv6 and UDP. This setting does not affect IPv6 DNS resolution."),
+        ("frame-rate-help", "Actual frame rate depends on both displays, device performance and network conditions."),
         ("privacy-overlay-help", "Cover the physical screens on the remote PC while keeping the original desktop visible to you. The display layout stays in place."),
         ("privacy-virtual-help", "Switch to a virtual display and temporarily disable physical displays. Resolution and window positions may change. The app tries to restore the displays on exit."),
         ("privacy-linux-help", "Black out the local displays on the remote Linux device while keeping the desktop visible to you."),

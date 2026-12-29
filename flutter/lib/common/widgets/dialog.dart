@@ -1837,7 +1837,7 @@ void showConfirmSwitchSidesDialog(
   });
 }
 
-void frameRateDialog(FFI ffi, int current) {
+void frameRateDialog(FFI ffi, int current, {ValueChanged<int>? onSaved}) {
   final sid = ffi.sessionId;
   double rate = current < kMinFps || current > kMaxFps ? 60 : current.toDouble();
   ffi.dialogManager.show((setState, close, context) {
@@ -1853,6 +1853,7 @@ void frameRateDialog(FFI ffi, int current) {
         dialogButton('Cancel', onPressed: close, isOutline: true),
         dialogButton('OK', onPressed: () async {
           await bind.sessionSetCustomFps(sessionId: sid, fps: rate.round());
+          onSaved?.call(rate.round());
           close();
         }),
       ],

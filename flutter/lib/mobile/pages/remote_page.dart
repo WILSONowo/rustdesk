@@ -1438,7 +1438,9 @@ void showOptions(
       await toolbarViewStyle(context, id, gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
-  final frameRates = await toolbarFrameRates(id, gFFI);
+  int initialFps = 0;
+  final frameRates = await toolbarFrameRates(id, gFFI,
+      onLoaded: (value) => initialFps = value);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
   List<TToggleMenu> displayToggles =
@@ -1468,6 +1470,7 @@ void showOptions(
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
     final rate = (frameRates.isEmpty ? '' : frameRates.first.groupValue).obs;
+    final selectedFps = initialFps.obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
     final radios = [
       for (var e in viewStyleRadios)
@@ -1499,9 +1502,21 @@ void showOptions(
                 : null)),
       const Divider(color: MyTheme.border),
       for (final e in frameRates)
-        Obx(() => getRadio<String>(e.child, e.value, rate.value, (v) {
-              e.onChanged?.call(v);
-              if (v != null && v != 'custom') rate.value = v;
+        Obx(() => getRadio<String>(
+            e.value != 'custom' ? e.child : rate.value == 'custom'
+                ? Text("${translate('Custom')} · ${selectedFps.value} FPS")
+                : Text("${translate('Custom')} FPS"),
+            e.value, rate.value, (v) {
+              if (v == 'custom') {
+                frameRateDialog(gFFI, selectedFps.value, onSaved: (fps) {
+                  selectedFps.value = fps;
+                  rate.value = [30, 60, 90, 120].contains(fps) ? '$fps' : 'custom';
+                });
+              } else if (v != null) {
+                e.onChanged?.call(v);
+                rate.value = v;
+                selectedFps.value = int.tryParse(v) ?? 0;
+              }
             })),
       if (frameRates.isNotEmpty) const Divider(color: MyTheme.border),
       for (var e in codecRadios)
