@@ -163,6 +163,14 @@ struct Window {
     rtt: Option<u32>,
     kbps: Option<u32>,
     max_gap: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_frame_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dequeue_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_ms: Option<u32>,
     stalls: u32,
     split: bool,
 }
@@ -203,6 +211,7 @@ impl Trace {
         }
         if self.report.role == "viewer" {
             let mut v = self.frame.playback.lock().unwrap();
+            w.no_frame_ms = self.last_frame.map(|last| now.saturating_sub(last));
             let mode = v.mode;
             w.playback = Some(std::mem::take(&mut *v));
             v.mode = mode;
@@ -237,8 +246,12 @@ pub(crate) fn host_game(sample: Option<&crate::gaming::protocol::Active>) {
             });
     });
 }
-pub(crate) fn host_rate(fps: u32, viewers: usize) {
+pub(crate) fn host_rate(fps: u32, viewers: usize, tx: &crate::gaming::Tx) {
     with(|t| {
+        let (queue, write, pending) = tx.observed_delays();
+        t.pending.dequeue_ms = t.pending.dequeue_ms.max(queue);
+        t.pending.write_ms = t.pending.write_ms.max(write);
+        t.pending.pending_ms = t.pending.pending_ms.max(pending);
         t.pending.ceiling = Some(fps.min(120));
         t.pending.viewers = Some(viewers.min(65535) as u32);
         t.window(false);

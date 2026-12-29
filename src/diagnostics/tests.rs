@@ -219,3 +219,30 @@ fn mp65_processing_peaks_do_not_leak_across_windows() {
     assert_eq!(w.output, "pixels");
     assert!(t.frame.playback.lock().unwrap().work_ms.is_none());
 }
+
+#[test]
+fn mp66_open_gap_does_not_require_a_later_frame() {
+    let mut t = trace(true);
+    t.report.stages.login = Some(1);
+    t.start -= Duration::from_secs(14);
+    t.last_frame = Some(1000);
+    t.window(false);
+    let w = &t.report.detail.windows[0];
+    assert!(w.no_frame_ms.unwrap() >= 13000);
+    assert_eq!((w.stalls, w.max_gap), (0, None));
+}
+
+#[test]
+fn mp66_pending_video_measured_before_completion() {
+    let tx = crate::gaming::Tx::default();
+    let at = Instant::now() - Duration::from_millis(125);
+    tx.push(at, &Default::default());
+    assert!(tx.observed_delays().2.unwrap() >= 125);
+    let mut ticket = tx.ticket(at);
+    ticket.start(1, None);
+    ticket.sent();
+    drop(ticket);
+    let (queue, write, pending) = tx.observed_delays();
+    assert!(queue.unwrap() >= 125 && write.is_some() && pending.is_none());
+    assert_eq!(tx.observed_delays(), (None, None, None));
+}

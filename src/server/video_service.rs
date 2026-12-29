@@ -33,10 +33,6 @@ use crate::{
 use hbb_common::{
     anyhow::anyhow,
     config,
-    tokio::sync::{
-        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-        Mutex as TokioMutex,
-    },
 };
 #[cfg(feature = "hwcodec")]
 use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
@@ -159,8 +155,8 @@ impl DxgiRecoveryState {
     }
 }
 
-type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
-type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
+type FrameFetchedNotifierSender = std::sync::mpsc::SyncSender<(i32, Option<Instant>)>;
+type FrameFetchedNotifierReceiver = Arc<Mutex<std::sync::mpsc::Receiver<(i32, Option<Instant>)>>>;
 
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
@@ -186,7 +182,7 @@ struct Screenshot {
 #[inline]
 pub fn notify_video_frame_fetched(display_idx: usize, conn_id: i32, frame_tm: Option<Instant>) {
     if let Some(notifier) = FRAME_FETCHED_NOTIFIERS.lock().unwrap().get(&display_idx) {
-        notifier.0.send((conn_id, frame_tm)).ok();
+        notifier.0.try_send((conn_id, frame_tm)).ok();
     }
 }
 
@@ -208,7 +204,7 @@ pub fn notify_video_frame_fetched_by_conn_id(conn_id: i32, frame_tm: Option<Inst
     let notifiers = FRAME_FETCHED_NOTIFIERS.lock().unwrap();
     for display_idx in vec_display_idx {
         if let Some(notifier) = notifiers.get(&display_idx) {
-            notifier.0.send((conn_id, frame_tm)).ok();
+            notifier.0.try_send((conn_id, frame_tm)).ok();
         }
     }
 }
@@ -243,47 +239,17 @@ impl VideoFrameController {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    async fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
-        if self.send_conn_ids.is_empty() {
-            return;
-        }
-
-        let timeout_dur = Duration::from_millis(timeout_millis as u64);
-        let receiver = {
-            match FRAME_FETCHED_NOTIFIERS
-                .lock()
-                .unwrap()
-                .get(&self.display_idx)
-            {
-                Some(notifier) => notifier.1.clone(),
-                None => {
-                    return;
+    // This is a dedicated capture thread. Avoid creating an async runtime for every frame.
+    fn try_wait_next(&self, fetched: &mut HashSet<i32>, timeout: Duration) {
+        let channel = FRAME_FETCHED_NOTIFIERS.lock().unwrap()
+            .get(&self.display_idx).map(|n| n.1.clone());
+        let Some(channel) = channel else { return; };
+        let rx = channel.lock().unwrap();
+        if let Ok(first) = rx.recv_timeout(timeout) {
+            for (id, at) in std::iter::once(first).chain(rx.try_iter().take(127)) {
+                if self.send_conn_ids.contains(&id) && at.is_none_or(|at| at >= self.cur) {
+                    fetched.insert(id);
                 }
-            }
-        };
-        let mut receiver_guard = receiver.lock().await;
-        match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
-            Err(_) => {
-                // break if timeout
-                // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
-            }
-            Ok(Some((id, instant))) => {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
-                }
-                fetched_conn_ids.insert(id);
-            }
-            Ok(None) => {
-                // this branch would never be reached
-            }
-        }
-        while !receiver_guard.is_empty() {
-            if let Some((id, instant)) = receiver_guard.recv().await {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
-                }
-                fetched_conn_ids.insert(id);
             }
         }
     }
@@ -345,8 +311,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         .unwrap()
         .entry(idx)
         .or_insert_with(|| {
-            let (tx, rx) = unbounded_channel();
-            (tx, Arc::new(TokioMutex::new(rx)))
+            let (tx, rx) = std::sync::mpsc::sync_channel(128);
+            (tx, Arc::new(Mutex::new(rx)))
         });
     let vs = VideoService {
         sp: GenericService::new(get_service_name(source, idx), true),
@@ -968,8 +934,13 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
 
         // Preserve all display, privacy and refresh checks before skipping ordinary work.
-        if game.skip && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
-            std::thread::sleep(spf.min(Duration::from_millis(33)));
+        let sender = if vs.source.is_monitor() && !client_record && !record_incoming && game.fps == 0 {
+            sp.single_native_sender()
+        } else { None };
+        let pressure = sender.as_ref().is_some_and(|tx| tx.backlogged(display_idx, spf));
+        if (pressure || game.skip) && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
+            let pause = if pressure { 8 } else { 33 };
+            std::thread::sleep(spf.min(Duration::from_millis(pause)));
             continue;
         }
         frame_controller.reset();
@@ -1276,19 +1247,18 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             hbb_common::throttled_log!(Duration::from_secs(10), info, "First encoded packet after {} ms in capture service", service_start.elapsed().as_millis());
         }
         let mut fetched_conn_ids = HashSet::new();
-        let timeout_millis = 3_000u64;
+        let budget = if sender.is_some() || game.fps != 0 {
+            spf.min(Duration::from_millis(33))
+        } else {
+            Duration::from_secs(3)
+        };
         let wait_begin = Instant::now();
-        while wait_begin.elapsed().as_millis() < timeout_millis as _ {
+        while fetched_conn_ids.len() < frame_controller.send_conn_ids.len() {
+            let Some(left) = budget.checked_sub(wait_begin.elapsed()) else { break; };
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
             }
-            // Wake regularly for privacy and screen changes, even on a blocked consumer.
-            frame_controller.try_wait_next(&mut fetched_conn_ids, if game.fps==0 {60} else {16});
-            if game.fps!=0 && wait_begin.elapsed()>=spf {break;}
-            // break if all connections have received current frame
-            if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
-                break;
-            }
+            frame_controller.try_wait_next(&mut fetched_conn_ids, left.min(Duration::from_millis(60)));
         }
         #[cfg(windows)]
         {

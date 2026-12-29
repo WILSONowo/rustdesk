@@ -269,7 +269,8 @@ pub struct ConnInner {
     id: i32,
     tx: Option<Sender>,
     tx_video: Option<Sender>,
-    timing: crate::gaming::Tx,
+    pub(super) timing: crate::gaming::Tx,
+    pub(super) wait_for_client: bool,
     first_encode: Option<Arc<crate::diagnostics::Frame>>,
 }
 
@@ -507,7 +508,7 @@ pub struct Connection<'a> {
 
 impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
-        Self { id, tx, tx_video, timing: Default::default(), first_encode: None }
+        Self { id, tx, tx_video, wait_for_client: false, timing: Default::default(), first_encode: None }
     }
 }
 
@@ -655,6 +656,7 @@ impl Connection<'_> {
                 id,
                 tx: Some(tx),
                 tx_video: Some(tx_video),
+                wait_for_client: false,
                 timing: Default::default(),
                 first_encode: crate::diagnostics::frame(),
             },
@@ -1367,7 +1369,7 @@ impl Connection<'_> {
                     if let Ok(q) = video_service::VIDEO_QOS.try_lock() {
                         let game=q.game.active.as_ref().filter(|s|s.id==id);
                         crate::diagnostics::host_game(game);
-                        crate::diagnostics::host_rate(game.map_or_else(||q.fps(),|s|s.control.fps), q.viewer_count());
+                        crate::diagnostics::host_rate(game.map_or_else(||q.fps(),|s|s.control.fps), q.viewer_count(), &conn.inner.timing);
                     }
                     crate::diagnostics::host_tick();
                     if last_recv_time.elapsed() >= SEC30 {
@@ -3120,6 +3122,7 @@ impl Connection<'_> {
             self.options_in_login = Some(o.clone());
         }
         self.video_ack_required = lr.video_ack_required;
+        self.inner.wait_for_client = lr.video_ack_required;
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

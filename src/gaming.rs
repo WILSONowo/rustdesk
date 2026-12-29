@@ -57,9 +57,11 @@ pub struct SendWindow {
 }
 #[derive(Default)]
 struct Outbox {
-    pending: std::collections::VecDeque<(Instant, u32, bool)>,
+    pending: std::collections::VecDeque<(Instant, u32, bool, i32)>,
     window: SendWindow,
     serial: u64,
+    dequeue_peak: Option<u32>,
+    write_peak: Option<u32>,
 }
 #[derive(Default, Clone)]
 pub struct Tx(Arc<Mutex<Outbox>>);
@@ -70,7 +72,7 @@ impl Tx {
         if b.pending.len() >= 64 {
             b.pending.pop_front();
         }
-        b.pending.push_back((at, size, key));
+        b.pending.push_back((at, size, key, v.display));
         let backlog = b.pending.iter().fold(0u32, |a, x| a.saturating_add(x.1));
         b.window.peak_bytes = b.window.peak_bytes.max(backlog);
     }
@@ -83,11 +85,24 @@ impl Tx {
             detached: false,
         }
     }
+    // Keep the dependency chain intact: pause before capture, never drop a queued delta.
+    pub fn backlogged(&self, display: usize, period: std::time::Duration) -> bool {
+        let b = self.0.lock().unwrap();
+        let mut pending = b.pending.iter().filter(|frame| frame.3 as usize == display);
+        let Some(first) = pending.next() else { return false; };
+        let budget = (period * 2).clamp(std::time::Duration::from_millis(32), std::time::Duration::from_millis(100));
+        pending.next().is_some() || first.0.elapsed() >= budget
+    }
+    pub fn observed_delays(&self) -> (Option<u32>, Option<u32>, Option<u32>) {
+        let mut b = self.0.lock().unwrap();
+        let pending = b.pending.front().map(|p| p.0.elapsed().as_millis().min(60000) as u32);
+        (b.dequeue_peak.take(), b.write_peak.take(), pending)
+    }
     pub fn oldest(&self) -> (u32, bool, u64) {
         let b = self.0.lock().unwrap();
         b.pending
             .front()
-            .map(|(at, _, key)| (at.elapsed().as_millis().min(3000) as u32, *key, b.serial))
+            .map(|(at, _, key, _)| (at.elapsed().as_millis().min(3000) as u32, *key, b.serial))
             .unwrap_or((0, false, b.serial))
     }
     pub fn take(&self) -> SendWindow {
@@ -108,6 +123,8 @@ impl Ticket {
     pub fn start(&mut self, path: u32, media_rtt: Option<u32>) {
         let mut b = self.tx.0.lock().unwrap();
         self.started = Some(Instant::now());
+        let delay = self.at.elapsed().as_millis().min(60000) as u32;
+        b.dequeue_peak = Some(b.dequeue_peak.unwrap_or(0).max(delay));
         b.window.path = path;
         b.window.media_rtt = media_rtt;
         b.window
@@ -128,10 +145,12 @@ impl Drop for Ticket {
         }
         let mut b = self.tx.0.lock().unwrap();
         if let Some(i) = b.pending.iter().position(|x| x.0 == self.at) {
-            if let Some((_, n, key)) = b.pending.remove(i) {
+            if let Some((_, n, key, _)) = b.pending.remove(i) {
                 if let Some(start) = self.started {
                     let ms = start.elapsed().as_millis().min(3000) as u32;
                     b.window.write.add(ms);
+                    let delay = start.elapsed().as_millis().min(60000) as u32;
+                    b.write_peak = Some(b.write_peak.unwrap_or(0).max(delay));
                     if !key {
                         b.window.blocked = b.window.blocked.max(ms);
                     }
@@ -227,4 +246,25 @@ fn mp63_hardware_gate() {
         assert_eq!(encoder_enabled(b, false), b == 1 || b == 2);
         assert_eq!(encoder_enabled(b, true), (1..=8).contains(&b));
     }
+}
+
+#[test]
+fn mp66_backpressure_is_per_screen_and_releases_on_cancel() {
+    use std::time::Duration;
+    let tx = Tx::default();
+    let period = Duration::from_millis(16);
+    let start = Instant::now();
+    let vf = VideoFrame::default();
+    tx.push(start, &vf);
+    tx.push(start + Duration::from_micros(1), &vf);
+    assert!(tx.backlogged(0, period));
+    assert!(!tx.backlogged(1, period));
+    drop(tx.ticket(start));
+    drop(tx.ticket(start + Duration::from_micros(1)));
+    assert!(!tx.backlogged(0, period));
+    let old = start - Duration::from_millis(110);
+    tx.push(old, &vf);
+    assert!(tx.backlogged(0, period));
+    drop(tx.ticket(old));
+    assert!(!tx.backlogged(0, period));
 }

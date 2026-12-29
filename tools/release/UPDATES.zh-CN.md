@@ -27,8 +27,8 @@ Linux 和 Android 沿用上游 RustDesk 1.5.5 的[桌面下载入口](https://gi
 将本次常规 Setup、MSI、便携 ZIP、DEB、RPM、AppImage 和签名 APK 集中到同一目录，核查来源、包内版本及签名。由可信构建过程提供对应的 SHA256SUMS。写好纯文本更新日志，最多 8192 字节。从客户端根目录运行以下命令，输出目录应为新目录。
 
 ```powershell
-python tools/release/rev_feed.py build dist/1.0.9 feed/1.0.9 --notes changes.txt
-$env:REV_VERIFY_FEED = (Resolve-Path feed/1.0.9/latest.json).Path
+python tools/release/rev_feed.py build dist/1.0.10 feed/1.0.10 --notes changes.txt
+$env:REV_VERIFY_FEED = (Resolve-Path feed/1.0.10/latest.json).Path
 cargo test --locked --release --lib --features flutter,hwcodec,vram verify_release_before_publishing -- --ignored
 ```
 
