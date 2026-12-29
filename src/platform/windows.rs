@@ -3139,6 +3139,37 @@ fn str_to_device_name(name: &str) -> [u16; 32] {
     result
 }
 
+pub fn display_hz(name: &str) -> u32 {
+    let device = str_to_device_name(name);
+    unsafe {
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+            && (5..=1000).contains(&mode.dmDisplayFrequency)
+        {
+            return mode.dmDisplayFrequency;
+        }
+    }
+    0
+}
+
+pub fn active_window_hz() -> u32 {
+    // MONITORINFOEXW extends MONITORINFO with the display device name.
+    #[repr(C)]
+    struct Output { info: MONITORINFO, device: [u16; 32] }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        if hwnd.is_null() || GetWindowThreadProcessId(hwnd, &mut pid) == 0
+            || pid != std::process::id() { return 0; }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut output: Output = std::mem::zeroed();
+        output.info.cbSize = std::mem::size_of::<Output>() as _;
+        if GetMonitorInfoW(monitor, &mut output.info) == 0 { return 0; }
+        display_hz(String::from_utf16_lossy(&output.device).trim_end_matches(char::from(0)))
+    }
+}
+
 pub fn resolutions(name: &str) -> Vec<Resolution> {
     unsafe {
         let mut dm: DEVMODEW = std::mem::zeroed();

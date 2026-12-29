@@ -1458,10 +1458,37 @@ impl Connection<'_> {
         }
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
+        let mut next_input = None;
+        let mut buttons = 0u32;
         loop {
-            match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
+            let event = match next_input.take() {
+                Some(event) => Ok(event),
+                None => receiver.recv_timeout(std::time::Duration::from_millis(500)),
+            };
+            match event {
                 Ok(v) => match v {
-                    MessageInput::Mouse(mouse_input) => {
+                    MessageInput::Mouse(mut mouse_input) => {
+                        use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP, MOUSE_TYPE_MOVE};
+                        let mask = mouse_input.msg.mask;
+                        let button = (mask as u32) >> 3;
+                        match mask & MOUSE_TYPE_MASK {
+                            MOUSE_TYPE_DOWN => buttons |= button,
+                            MOUSE_TYPE_UP => buttons &= !button,
+                            _ => {}
+                        }
+                        // Only merge adjacent absolute hover samples. Never
+                        // cross a key, button, drag, relative or scroll event.
+                        if buttons == 0 && mask == MOUSE_TYPE_MOVE && mouse_input.msg.modifiers.is_empty() {
+                            for _ in 0..31 {
+                                match receiver.try_recv() {
+                                    Ok(MessageInput::Mouse(m)) if m.msg.mask == MOUSE_TYPE_MOVE &&
+                                        m.msg.modifiers.is_empty() && m.simulate == mouse_input.simulate &&
+                                        m.show_cursor == mouse_input.show_cursor => mouse_input = m,
+                                    Ok(other) => { next_input = Some(other); break; }
+                                    Err(_) => break,
+                                }
+                            }
+                        }
                         handle_mouse(
                             &mouse_input.msg,
                             mouse_input.conn_id,
@@ -2404,6 +2431,7 @@ impl Connection<'_> {
                     // A separate primary lookup here could race with display hot-plug.
                     self.display_idx = primary_display_idx;
                     pi.displays = displays;
+                    display_service::attach_display_rates(&mut pi);
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {

@@ -642,6 +642,12 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn set_option(&self, k: String, mut v: String) {
+        // Session-only, never write a monitor's current rate to peer settings.
+        if k == "rev-display-cap" {
+            let msg = self.lc.write().unwrap().set_display_cap(v.parse().unwrap_or_default());
+            if let Some(msg) = msg { self.send(Data::Message(msg)); }
+            return;
+        }
         let mut lc = self.lc.write().unwrap();
         if k.eq("remote_dir") {
             v = lc.get_all_remote_dir(v);

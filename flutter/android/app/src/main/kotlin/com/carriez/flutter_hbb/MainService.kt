@@ -113,6 +113,10 @@ class MainService : Service() {
             }.getOrDefault("")
         }
         return when (name) {
+            "display_hz" -> {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                (wm.defaultDisplay.refreshRate + 0.5f).toInt().toString()
+            }
             "screen_size" -> {
                 JSONObject().apply {
                     put("width",SCREEN_INFO.width)

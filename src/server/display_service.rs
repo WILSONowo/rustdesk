@@ -632,6 +632,57 @@ pub fn new() -> GenericService {
     svc.sp
 }
 
+#[cfg(target_os = "linux")]
+fn x11_rates(displays: &[DisplayInfo]) -> Option<Vec<u32>> {
+    use x11rb_randr::{connection::Connection, protocol::randr::ConnectionExt};
+    if !is_x11() { return None; }
+    let (conn, screen) = x11rb_randr::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let res = conn.randr_get_screen_resources_current(root).ok()?.reply().ok()?;
+    let mut rates = vec![0; displays.len()];
+    for id in &res.crtcs {
+        let info = conn.randr_get_crtc_info(*id, res.config_timestamp).ok()?.reply().ok()?;
+        let Some(mode) = res.modes.iter().find(|m| m.id != 0 && m.id == info.mode) else { continue };
+        let total = u64::from(mode.htotal) * u64::from(mode.vtotal);
+        if total == 0 { continue; }
+        let hz = ((u64::from(mode.dot_clock) + total / 2) / total) as u32;
+        for (i, d) in displays.iter().enumerate() {
+            if d.x == i32::from(info.x) && d.y == i32::from(info.y)
+                && d.width == i32::from(info.width) && d.height == i32::from(info.height)
+            { rates[i] = hz; }
+        }
+    }
+    Some(rates)
+}
+
+// Extend the existing optional peer metadata. No EDID, device names or
+// identifiers leave the host. Zero indicates an unknown output frequency.
+pub(super) fn attach_display_rates(pi: &mut PeerInfo) {
+    if pi.displays.is_empty() { return; }
+    let mut extra = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+        &pi.platform_additions).unwrap_or_default();
+    let mut rates = vec![0u32; pi.displays.len()];
+    #[cfg(windows)]
+    {
+        let mut virtual_outputs = Vec::new();
+        for (i, display) in pi.displays.iter().enumerate() {
+            rates[i] = crate::platform::windows::display_hz(&display.name);
+            if virtual_display_manager::amyuni_idd::is_my_display(&display.name)
+                || virtual_display_manager::rustdesk_idd::is_virtual_display(&display.name)
+            { virtual_outputs.push(i); }
+        }
+        extra.insert("rev_virtual_outputs".into(), serde_json::json!(virtual_outputs));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(hz) = x11_rates(&pi.displays) { rates = hz; }
+    #[cfg(target_os = "android")]
+    if let Ok(raw) = scrap::android::call_main_service_get_by_name("display_hz") {
+        rates[0] = raw.parse().unwrap_or_default();
+    }
+    extra.insert("rev_display_hz".into(), serde_json::json!(rates));
+    pi.platform_additions = serde_json::Value::Object(extra).to_string();
+}
+
 fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     let mut pi = PeerInfo {
         ..Default::default()
@@ -644,6 +695,7 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
         pi.platform_additions = serde_json::to_string(&m).unwrap_or_default();
     }
 
+    attach_display_rates(&mut pi);
     // current_display should not be used in server.
     // It is set to 0 for compatibility with old clients.
     pi.current_display = 0;

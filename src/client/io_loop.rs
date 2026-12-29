@@ -1764,23 +1764,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.last_auto_fps = Some(auto_fps);
             }
         }
-        // send refresh
-        for (display, thread) in self.video_threads.iter_mut() {
-            let ctl = &mut thread.fps_control;
-            let video_queue = thread.video_queue.read().unwrap();
-            let tolerable = std::cmp::min(min_decode_fps, video_queue.capacity() / 2);
-            if ctl.refresh_times < 20 // enough
-                    && (video_queue.len() > tolerable
-                            && (ctl.refresh_times == 0 || ctl.last_refresh_instant.map(|t|t.elapsed().as_secs() > 10).unwrap_or(false)))
-            {
-                // Refresh causes client set_display, left frames cause flickering.
-                drop(video_queue);
-                self.handler.refresh_video(*display as _);
-                log::info!("Refresh display {} to reduce delay", display);
-                ctl.refresh_times += 1;
-                ctl.last_refresh_instant = Some(Instant::now());
-            }
-        }
+        // Queue pressure is handled by FPS feedback. Resetting the display
+        // here interrupts the current picture even when the chain is intact.
+
     }
 
     fn check_view_camera_support(&self, peer_version: &str, peer_platform: &str) -> bool {
@@ -1840,17 +1826,19 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         };
         if Self::contains_key_frame(&vf) {
-            thread
-                .video_sender
-                .send(MediaData::VideoFrame(Box::new(vf), std::time::Instant::now()))
-                .ok();
+            thread.fps_control.missing_reference = None;
+            thread.video_sender.send(MediaData::VideoFrame(Box::new(vf), std::time::Instant::now())).ok();
         } else {
-            let video_queue = thread.video_queue.read().unwrap();
-            if video_queue.force_push((vf, std::time::Instant::now())).is_some() {
-                drop(video_queue);
-                self.handler.refresh_video(display as _);
-            } else {
+            let ctl = &mut thread.fps_control;
+            // Preserve the queued reference chain. After a lost delta, resume
+            // only from a keyframe, without flooding the input channel.
+            if ctl.missing_reference.is_none() &&
+                thread.video_queue.read().unwrap().push((vf, std::time::Instant::now())).is_ok()
+            {
                 thread.video_sender.send(MediaData::VideoQueue).ok();
+            } else if ctl.missing_reference.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+                ctl.missing_reference = Some(Instant::now());
+                self.handler.refresh_video(display as _);
             }
         }
     }
@@ -3368,8 +3356,7 @@ fn mp6_recovers_small_fps_gap_only_after_stability() {
 
 #[derive(Debug, Default)]
 struct FpsControl {
-    refresh_times: usize,
-    last_refresh_instant: Option<Instant>,
+    missing_reference: Option<Instant>,
     idle_counter: usize,
     inactive_counter: usize,
     pressure: u8,

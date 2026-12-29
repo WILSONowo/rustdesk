@@ -3010,6 +3010,7 @@ pub struct LoginConfigHandler {
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
+    display_cap: Option<i32>,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
     pub selected_windows_session_id: Option<u32>,
@@ -3522,6 +3523,20 @@ impl LoginConfigHandler {
         &mut self.config
     }
 
+    fn session_rate(&self, preference: i32) -> i32 {
+        let cap = self.display_cap.unwrap_or(120);
+        let requested = if preference == 0 { self.display_cap.unwrap_or(60) } else { preference };
+        frame_limit(requested.min(cap), !crate::using_public_server() || self.direct == Some(true))
+    }
+
+    pub(crate) fn set_display_cap(&mut self, cap: i32) -> Option<Message> {
+        if self.conn_type != ConnType::DEFAULT_CONN || !(5..=120).contains(&cap) { return None; }
+        self.display_cap = Some(cap);
+        let fps = self.session_rate(self.frame_preference());
+        if *self.custom_fps.lock().unwrap() == Some(fps as usize) { return None; }
+        Some(self.set_custom_fps(fps, false))
+    }
+
     fn frame_preference(&self) -> i32 {
         self.options.get("rev-fps-limit").or_else(|| {
             self.options.get("custom-fps")
@@ -3576,7 +3591,7 @@ impl LoginConfigHandler {
             } else {
                 self.options.get("custom-fps").and_then(|v| v.parse().ok()).unwrap_or(30)
             };
-            let fps = frame_limit(limit, !crate::using_public_server() || self.direct == Some(true));
+            let fps = if self.conn_type == ConnType::DEFAULT_CONN { self.session_rate(limit) } else { frame_limit(limit, !crate::using_public_server() || self.direct == Some(true)) };
             msg.custom_fps = fps;
             *self.custom_fps.lock().unwrap() = Some(fps as usize);
         }
@@ -3773,7 +3788,7 @@ impl LoginConfigHandler {
     pub fn set_custom_fps(&mut self, fps: i32, save_config: bool) -> Message {
         let preference = if (5..=120).contains(&fps) { fps } else { 0 };
         let fps = if save_config && self.conn_type == ConnType::DEFAULT_CONN {
-            frame_limit(preference, !crate::using_public_server() || self.direct == Some(true))
+            self.session_rate(preference)
         } else { fps };
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
@@ -3797,6 +3812,8 @@ impl LoginConfigHandler {
     }
 
     pub fn get_option(&self, k: &str) -> String {
+        #[cfg(windows)]
+        if k == "rev-local-hz" { return crate::platform::windows::active_window_hz().to_string(); }
         if k == "rev-fps-limit" { return self.frame_preference().to_string(); }
         if let Some(v) = self.config.options.get(k) {
             v.clone()
@@ -4183,11 +4200,6 @@ fn mp65_never_reuse_an_observation_after_server_change_or_slow_dial() {
 }
 
 // Decode the full reference chain, but avoid submitting superseded surfaces.
-// Keep a bounded presentation interval and always submit refresh/key frames.
-fn superseded(depth: usize, protected: bool, since: Option<Duration>) -> bool {
-    !protected && depth >= 2 && since.is_some_and(|age| age < Duration::from_millis(16))
-}
-
 // Even under continuous pressure keep submitting fresh pictures.
 fn defer_rgb(depth: usize, protected: bool, wait: Duration, since: Option<Duration>) -> bool {
     !protected && depth >= 2 && wait >= Duration::from_millis(50)
@@ -4203,18 +4215,6 @@ fn mp65_decode_without_rgb_only_for_replaced_pictures() {
     assert!(!defer_rgb(1, false, ms(100), Some(ms(1))));
     assert!(!defer_rgb(20, false, ms(100), Some(ms(25))));
     assert!(!defer_rgb(20, false, ms(49), Some(ms(1))));
-}
-
-#[test]
-fn mp63_preserve_refresh_and_bound_catchup() {
-    assert!(!superseded(20, false, None));
-    for depth in 0..=60 {
-        for age in 0..=40 {
-            let dt = Some(Duration::from_millis(age));
-            assert!(!superseded(depth, true, dt));
-            assert_eq!(superseded(depth, false, dt), depth >= 2 && age < 16);
-        }
-    }
 }
 
 /// Start video thread.
@@ -4309,11 +4309,10 @@ pub fn start_video_thread<F, T>(
                             match result {
                                 Ok(true) => {
                                     latency.record(wait, start.elapsed());
-                                    let depth = video_queue.read().unwrap().len();
+                                    // Submit every converted picture. Only avoid expensive RGB
+                                    // work before conversion when newer frames are already queued.
                                     let since = last_submit.map(|t| t.elapsed());
-                                    let skip = handler.decoder.rgb_deferred || superseded(depth, protected, since)
-                                        || (!protected && depth > 0 && wait >= Duration::from_millis(50)
-                                            && since.is_some_and(|d| d < Duration::from_millis(25)));
+                                    let skip = handler.decoder.rgb_deferred;
                                     let callback = std::time::Instant::now();
                                     if !skip { last_submit = Some(callback); }
                                     video_callback(

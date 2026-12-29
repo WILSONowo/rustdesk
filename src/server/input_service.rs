@@ -2517,7 +2517,10 @@ pub fn handle_key_(evt: &KeyEvent) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match &evt.union {
         Some(key_event::Union::Unicode(..)) | Some(key_event::Union::Seq(..)) => {
-            _lock_mode_handler = Some(LockModesHandler::new_handler(&evt, false));
+            // Committed UTF-16 text already has its final case. Toggling the
+            // Windows Caps Lock LED here can interfere with IME composition.
+            #[cfg(not(windows))]
+            { _lock_mode_handler = Some(LockModesHandler::new_handler(&evt, false)); }
         }
         Some(key_event::Union::ControlKey(ck)) => {
             let key = ck.enum_value_or(ControlKey::Unknown);
