@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import os
 import stat
+import re
 
 
 # Unmodified Amyuni USB Mobile Monitor IDD files for the x64 release.
@@ -29,7 +30,14 @@ def windows_build_date(root):
     return stamp
 
 
+def validate_product_version(raw):
+    # Rust embeds the complete file with include_str!, including any line ending.
+    if not re.fullmatch(rb'(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){2}', raw):
+        raise ValueError('PRODUCT_VERSION must contain only the three numeric version fields')
+
+
 def validate(root, system):
+    validate_product_version((Path(__file__).resolve().parents[2] / 'PRODUCT_VERSION').read_bytes())
     root = Path(root)
     if system not in ('linux', 'windows') or not root.is_dir():
         raise ValueError('Invalid release directory or platform')

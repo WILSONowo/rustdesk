@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_payload import AMYUNI, validate, windows_build_date
+from release_payload import AMYUNI, validate, validate_product_version, windows_build_date
 
 
 class PayloadTest(unittest.TestCase):
@@ -17,6 +17,12 @@ class PayloadTest(unittest.TestCase):
         self.assets = self.root / 'data/flutter_assets'
         self.assets.mkdir(parents=True)
         (self.assets / 'NOTICES.Z').touch()
+
+    def test_native_version_matches_signed_version_syntax(self):
+        validate_product_version(b'1.0.10')
+        for raw in (b'1.0.10\n', b'1.0.10\r\n', b'1.0.10 ', b'01.0.10', b'v1.0.10', b'1.0.10-rc'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                validate_product_version(raw)
 
     def test_linux(self):
         (self.root / 'lib').mkdir()
