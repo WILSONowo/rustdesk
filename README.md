@@ -2,7 +2,7 @@
 
 RustDeskRev 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、Linux x64 和 Android ARM64 版本。
 
-[1.0.9 直连与画面节奏](docs/multipath/1.0.9-release.zh-CN.md) · [1.0.8 选路与游戏兼容](docs/multipath/1.0.8-release.zh-CN.md) · [1.0.7 画质与连接诊断](docs/multipath/1.0.7-release.zh-CN.md) · [1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
+[1.0.10 画质与帧率](docs/multipath/1.0.10-release.zh-CN.md) · [1.0.9 直连与画面节奏](docs/multipath/1.0.9-release.zh-CN.md) · [1.0.8 选路与游戏兼容](docs/multipath/1.0.8-release.zh-CN.md) · [1.0.7 画质与连接诊断](docs/multipath/1.0.7-release.zh-CN.md) · [1.0.6 安装与更新](docs/multipath/1.0.6-release.zh-CN.md) · [1.0.5 游戏串流与验收](docs/multipath/MP6.2.zh-CN.md) · [1.0.4 采集与编码改进](docs/multipath/MP6.1.zh-CN.md)
 
 ## 开始使用
 
@@ -30,9 +30,9 @@ RustDeskRev 是基于 RustDesk 的远程桌面客户端，提供 Windows x64、L
 
 Windows、Linux 和 Android 默认允许在符合条件的物理网络上尝试 ID 连接，可能绕过系统代理并向对端暴露公网地址。可在设置中关闭后重连。手动 IP 连接沿用系统路由。已授权的 ID 直连可保留 TCP 控制并协商视频通道。可在诊断与改进中关闭质量统计上传。
 
-## 游戏串流
+## 画质与帧率
 
-在连接工具栏的画质菜单中选择“游戏模式”，客户端会记住当前设备的偏好并自动协商。旧版设置过码率上限的设备可恢复自动调节。连接质量面板显示协商状态、目标帧率和码率预算。单人单屏最高支持 2560 × 1440，需开启自适应码率且未录制。优先使用可动态调节码率的硬件编码器，其他编码器可按帧率调节，软编上限为 30 FPS。无法执行指定码率上限时沿用原画质。
+连接时可分别设置画质和帧率。自动档以 60 FPS 为目标，也可选择 30、60、90、120 FPS 或自定义上限。设置按远端设备保存。实际帧率取决于画面变化、两端屏幕、编解码性能与网络状况。
 
 ## Windows 隐私模式与升级
 

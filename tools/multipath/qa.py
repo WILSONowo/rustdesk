@@ -36,8 +36,10 @@ CLEAN = contextlib.ExitStack()
 # Arguments affect only isolated peers. Defaults keep the MP2.1 workload intact.
 FRAME_MODE = "Y"
 INPUT_TIMING = False
+MOTION_60 = False
 PROFILES = {
     "standard": "32ms 5ms loss 0.5%",
+    "clean": "4ms 1ms rate 100mbit limit 96",
     "lossy": "45ms 7ms loss 2% rate 8mbit limit 96",
     "narrow": "42ms 6ms loss 1% rate 4mbit limit 48",
 }
@@ -375,13 +377,13 @@ def input_test(label):
 
 
 def write_motion(clock=False):
-    shell("h", "cat >.motion.py", data=f"clock = {clock!r}\n" + r"""
+    shell("h", "cat >.motion.py", data=f"clock = {clock!r}\nhz = {60 if MOTION_60 else 24}\n" + r"""
 import sys, time, random
 random.seed(42)
 colors = [16 + 36*r + 6*g + b for r in range(6) for g in range(6) for b in range(6)]
 sys.stdout.write('\033[?25l')
 start = time.monotonic()
-for i in range(int(sys.argv[1]) * 24):
+for i in range(int(sys.argv[1]) * hz):
     cells = [f'\033[48;5;{random.choice(colors)}m     ' for _ in range(20 * 30)]
     if clock:
         tick = time.monotonic_ns() // 10_000_000
@@ -389,7 +391,7 @@ for i in range(int(sys.argv[1]) * 24):
         cells[:40] = [f'\033[48;5;{c}m     ' for c in bar * 2]
     sys.stdout.write('\033[H' + '\r\n'.join(''.join(cells[j:j+20]) for j in range(0, 600, 20)))
     sys.stdout.flush()
-    time.sleep(max(0, start + (i+1)/24 - time.monotonic()))
+    time.sleep(max(0, start + (i+1)/hz - time.monotonic()))
 """)
 
 
@@ -417,6 +419,12 @@ def measure_traffic():
     if first[0] == second[0] or min(first[1], second[1]) < base + 1200:
         raise RuntimeError("Insufficient motion on the viewer")
     delta = [total(x) - b for x, b in zip(("h", "s"), start)]
+    if MOTION_60:
+        for role in ("h", "v"):
+            result = shell(role, "tail -1 .result")
+            if not result.startswith("unique_timecodes_s "):
+                raise RuntimeError("Missing continuous clock for " + role)
+            print(role, result, flush=True)
     print("TX bytes host, relay", *delta, flush=True)
 
 
@@ -504,6 +512,11 @@ with open(".sent", "w") as sent:
     def mark(event):
         print(f"t={time.monotonic()-start:.2f}", event, flush=True)
 
+    if MOTION_60:
+        meter = Path(__file__).with_name("qa_motion.py").read_text(encoding="utf8")
+        for role in ("h", "v"):
+            shell(role, "umask 077; cat >.meter.py", data=meter)
+            shell(role, "RDREV_TEST_CLOCK=1 python3 .meter.py >.result 2>&1", bg=True)
     last, previous, next_sample = 0, None, 0
     dropped, stopped = False, False
     while time.monotonic() - start < 275:
@@ -544,7 +557,7 @@ with open(".sent", "w") as sent:
                 raise RuntimeError("Session replaced during test")
             memory = [int(shell(role, "cat /sys/fs/cgroup/memory.current")) // 1048576 for role in ("h", "v", "s")]
             mark(f"keys={count} colors={pixels} cgroup_MiB_host_viewer_server={memory}")
-            last, previous, next_sample = count, checksum, now + (2 if short else 10)
+            last, previous, next_sample = count, checksum, now + (0.5 if MOTION_60 else 2 if short else 10)
         if shell("v", "test -f .keyend && echo yes || :"):
             break
         time.sleep(.5)
@@ -563,6 +576,12 @@ with open(".sent", "w") as sent:
             raise RuntimeError("The two clients must share a monotonic clock")
         mark(f"input_samples={len(samples)} median_ms={statistics.median(samples):.2f} "
              f"p95_ms={samples[(len(samples)*95-1)//100]:.2f} max_ms={samples[-1]:.2f}")
+    if MOTION_60:
+        for role in ("h", "v"):
+            result = shell(role, "tail -1 .result")
+            if not result.startswith("unique_timecodes_s "):
+                raise RuntimeError("Missing continuous clock for " + role)
+            print(role, result, flush=True)
     print("TX bytes host, relay", *(end - begin for begin, end in zip(baseline, tx())), flush=True)
     if clock:
         valid = sorted(ms for ms in ages if ms >= 0)
@@ -901,6 +920,8 @@ if __name__ == "__main__":
     parser.add_argument("--congestion", choices=["bbr", "cubic"])
     parser.add_argument("--condition", choices=PROFILES, default="standard")
     parser.add_argument("--viewer", type=Path, help="Use another viewer bundle for interop runs")
+    parser.add_argument("--motion-60", action="store_true",
+                        help="Drive the isolated queue workload at 60 Hz and meter both X11 displays")
     parser.add_argument("--input-timing", action="store_true", help="Time synthetic input on the two test X11 displays")
     parser.add_argument("--first-frame-only", action="store_true", help="Stop at the initial desktop frame")
     parser.add_argument("--sample", choices=["defaults", "recommended", "isolated"],
@@ -912,6 +933,9 @@ if __name__ == "__main__":
             parser.error(f"Sample {args.sample} requires --mode {mode}, matching peers and no other timing mode")
     if args.first_frame_only and (args.mode not in RELAY_LOAD or args.input_timing or args.viewer):
         parser.error("First-frame check requires tcp-load or quic-load and matching clients only")
+    MOTION_60 = args.motion_60
+    if MOTION_60 and (args.mode != "queue" or args.first_frame_only or args.sample):
+        parser.error("Use --motion-60 with --mode queue")
     INPUT_TIMING = args.input_timing
     if INPUT_TIMING and args.mode not in CLOCK_MODES:
         parser.error("Use input timing with queue, stress, v6-load, quic-load or tcp-load")
