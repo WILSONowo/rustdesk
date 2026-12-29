@@ -912,18 +912,13 @@ Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi,
     for (final fps in options)
       TRadioMenu<String>(
           child: fps == 0
-              ? Row(mainAxisSize: MainAxisSize.min, children: [
-                  Text("${translate('FPS')} · "),
-                  optionHelpLabel('Auto', 'frame-rate-help'),
-                ])
+              ? optionHelpLabel('Auto', 'frame-rate-help')
               : Text('$fps FPS'),
           value: '$fps',
           groupValue: selected,
-          onChanged: (_) => bind.sessionSetCustomFps(sessionId: sid, fps: fps)),
+          onChanged: (_) => selectFrameRate(ffi, fps)),
     TRadioMenu<String>(
-        child: Text(selected == 'custom'
-            ? "${translate('Custom')} · $current FPS"
-            : "${translate('Custom')} FPS"),
+        child: Text(translate('Custom')),
         value: 'custom',
         groupValue: selected,
         onChanged: (_) => frameRateDialog(ffi, current)),

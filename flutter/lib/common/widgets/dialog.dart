@@ -1837,8 +1837,44 @@ void showConfirmSwitchSidesDialog(
   });
 }
 
+Future<void> selectFrameRate(FFI ffi, int fps) async {
+  final model = ffi.ffiModel;
+  final hz = await model.updateDisplayRate();
+  await bind.sessionSetCustomFps(sessionId: ffi.sessionId, fps: fps);
+  if (fps <= 60) return;
+
+  final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+  final zh = lang.isEmpty
+      ? WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh'
+      : lang == 'cn' || lang == 'tw' || lang.startsWith('zh');
+  final messages = <String>[];
+  if (hz.local == 0 || hz.remote == 0) {
+    messages.add(zh ? '部分屏幕刷新率未知' : 'Some refresh rates are unknown');
+  }
+  if (hz.local > 0 && hz.local < fps) {
+    messages.add(zh ? '本机屏幕 ${hz.local} Hz' : 'Local display ${hz.local} Hz');
+  }
+  if (hz.remote > 0 && hz.remote < fps) {
+    messages.add(zh ? '远端屏幕 ${hz.remote} Hz' : 'Remote display ${hz.remote} Hz');
+    final outputs = model.pi.platformAdditions['rev_virtual_outputs'];
+    if ((hz.local == 0 || hz.local >= fps) && outputs is List) {
+      for (final index in outputs.whereType<int>()) {
+        if (index < model.pi.displays.length && model.displayHz(index) >= fps) {
+          messages.add(zh ? '可在显示器菜单切换到虚拟屏 ${index + 1}'
+              : 'Select virtual display ${index + 1} in Displays');
+          break;
+        }
+      }
+    }
+  }
+  final title = zh ? '已选择 $fps FPS' : 'Selected $fps FPS';
+  if (hz.cap < fps) {
+    messages.insert(0, zh ? '当前上限 ${hz.cap} FPS' : 'Current limit ${hz.cap} FPS');
+  }
+  showToast([title, ...messages].join('\n'));
+}
+
 void frameRateDialog(FFI ffi, int current, {ValueChanged<int>? onSaved}) {
-  final sid = ffi.sessionId;
   double rate = current < kMinFps || current > kMaxFps ? 60 : current.toDouble();
   ffi.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
@@ -1852,7 +1888,7 @@ void frameRateDialog(FFI ffi, int current, {ValueChanged<int>? onSaved}) {
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
         dialogButton('OK', onPressed: () async {
-          await bind.sessionSetCustomFps(sessionId: sid, fps: rate.round());
+          await selectFrameRate(ffi, rate.round());
           onSaved?.call(rate.round());
           close();
         }),

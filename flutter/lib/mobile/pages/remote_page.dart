@@ -1501,11 +1501,10 @@ void showOptions(
                   }
                 : null)),
       const Divider(color: MyTheme.border),
+      if (frameRates.isNotEmpty) Text(translate('FPS')),
       for (final e in frameRates)
         Obx(() => getRadio<String>(
-            e.value != 'custom' ? e.child : rate.value == 'custom'
-                ? Text("${translate('Custom')} · ${selectedFps.value} FPS")
-                : Text("${translate('Custom')} FPS"),
+            e.child,
             e.value, rate.value, (v) {
               if (v == 'custom') {
                 frameRateDialog(gFFI, selectedFps.value, onSaved: (fps) {

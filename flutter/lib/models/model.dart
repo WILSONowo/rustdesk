@@ -785,6 +785,43 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  int displayHz(int index) {
+    final rates = pi.platformAdditions['rev_display_hz'];
+    if (rates is! List || index < 0 || index >= rates.length) return 0;
+    final hz = rates[index];
+    return hz is int && hz >= 5 && hz <= 1000 ? hz : 0;
+  }
+
+  Future<({int local, int remote, int cap})> updateDisplayRate() async {
+    int local = 0;
+    if (isWindows && !isWeb) {
+      local = int.tryParse(await bind.sessionGetOption(
+              sessionId: sessionId, arg: 'rev-local-hz') ?? '') ?? 0;
+    } else {
+      final views = WidgetsBinding.instance.platformDispatcher.views;
+      if (views.isNotEmpty) {
+        final hz = views.first.display.refreshRate;
+        if (hz.isFinite && hz >= 5 && hz <= 1000) local = hz.round();
+      }
+    }
+    final remote = displayHz(pi.currentDisplay);
+    final known = [local, remote].where((hz) => hz > 0);
+    // Some Windows drivers report 59.94 Hz as 59 Hz.
+    final cap = known.isEmpty ? 60 : known.fold<int>(120,
+        (limit, hz) => min(limit, hz == 59 ? 60 : hz));
+    if (parent.target?.connType == ConnType.defaultConn && pi.isSet.value) {
+      await bind.sessionPeerOption(
+          sessionId: sessionId, name: 'rev-display-cap', value: '$cap');
+    }
+    return (local: local, remote: remote, cap: cap);
+  }
+
+  void _syncDisplayRate() {
+    if (pi.isSet.value && parent.target?.connType == ConnType.defaultConn) {
+      updateDisplayRate();
+    }
+  }
+
   Future<void> updateCurDisplay(SessionID sessionId,
       {updateCursorPos = false}) async {
     final newRect = displaysRect();
@@ -1489,6 +1526,7 @@ class FfiModel with ChangeNotifier {
     }
 
     _pi.isSet.value = true;
+    if (!isCache) _syncDisplayRate();
     stateGlobal.resetLastResolutionGroupValues(peerId);
 
     if (isDesktop || isWebDesktop) {
@@ -1765,6 +1803,7 @@ class FfiModel with ChangeNotifier {
 
     cachedPeerData.peerInfo['platform_additions'] =
         json.encode(_pi.platformAdditions);
+    _syncDisplayRate();
   }
 
   handleFollowCurrentDisplay(
@@ -1793,6 +1832,7 @@ class FfiModel with ChangeNotifier {
       {bool updateCursorPos = false}) {
     // no need to wait for the response
     pi.currentDisplay = display;
+    _syncDisplayRate();
     updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
     try {
       CurrentDisplayState.find(peerId).value = display;
