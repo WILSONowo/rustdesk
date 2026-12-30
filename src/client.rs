@@ -3353,7 +3353,7 @@ impl LoginConfigHandler {
         let mut config = self.load_config();
         if name == "show-remote-cursor" {
             config.show_remote_cursor.v = !config.show_remote_cursor.v;
-            option.show_remote_cursor = (if config.show_remote_cursor.v {
+            option.show_remote_cursor = (if config.show_remote_cursor.v || config.follow_remote_cursor.v || config.view_only.v {
                 BoolOption::Yes
             } else {
                 BoolOption::No
@@ -3361,6 +3361,10 @@ impl LoginConfigHandler {
             .into();
         } else if name == "follow-remote-cursor" {
             config.follow_remote_cursor.v = !config.follow_remote_cursor.v;
+            // Follow and view-only require a cursor without replacing the user's preference.
+            option.show_remote_cursor = if config.follow_remote_cursor.v
+                || config.view_only.v || config.show_remote_cursor.v
+            { BoolOption::Yes.into() } else { BoolOption::No.into() };
             option.follow_remote_cursor = (if config.follow_remote_cursor.v {
                 BoolOption::Yes
             } else {
@@ -3449,7 +3453,7 @@ impl LoginConfigHandler {
             } else {
                 option.disable_keyboard = f(false);
                 option.disable_clipboard = f(self.get_toggle_option("disable-clipboard"));
-                option.show_remote_cursor = f(self.get_toggle_option("show-remote-cursor"));
+                option.show_remote_cursor = f(config.show_remote_cursor.v || config.follow_remote_cursor.v);
                 option.enable_file_transfer = f(self.config.enable_file_copy_paste.v);
                 option.lock_after_session_end = f(self.config.lock_after_session_end.v);
                 if config.show_my_cursor.v {
@@ -3649,7 +3653,7 @@ impl LoginConfigHandler {
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
         if name == "show-remote-cursor" {
-            self.config.show_remote_cursor.v
+            self.config.show_remote_cursor.v || self.config.follow_remote_cursor.v || self.config.view_only.v
         } else if name == "lock-after-session-end" {
             self.config.lock_after_session_end.v
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
@@ -3711,7 +3715,12 @@ impl LoginConfigHandler {
     ///
     /// * `bitrate` - The given bitrate.
     /// * `quantizer` - The given quantizer.
-    pub fn save_custom_image_quality(&mut self, image_quality: i32) -> Message {
+    pub fn save_custom_image_quality(&mut self, image_quality: i32) -> Option<Message> {
+        // A closing Flutter slider must not reselect custom after a newer preset.
+        let mut config = self.load_config();
+        if cfg!(feature = "flutter") && (self.config.image_quality != "custom" || config.image_quality != "custom") {
+            return None;
+        }
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             custom_image_quality: image_quality << 8,
@@ -3719,11 +3728,10 @@ impl LoginConfigHandler {
         });
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        let mut config = self.load_config();
         config.image_quality = "custom".to_owned();
         config.custom_image_quality = vec![image_quality as _];
         self.save_config(config);
-        msg_out
+        Some(msg_out)
     }
 
     /// Save the given image quality to the config.
