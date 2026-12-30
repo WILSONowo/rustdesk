@@ -39,6 +39,7 @@ cfg_if! {
 }
 
 pub mod codec;
+pub mod rext;
 pub mod convert;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;

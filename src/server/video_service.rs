@@ -900,7 +900,12 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             log::info!("switch due to portable service running changed");
             bail!("SWITCH");
         }
-        if Encoder::use_i444(&encoder_cfg) != use_i444 {
+        let wants_444 = if codec_format == CodecFormat::H265 {
+            vs.source.is_monitor() && scrap::rext::wanted(c.width, c.height)
+        } else {
+            Encoder::use_i444(&encoder_cfg)
+        };
+        if wants_444 != use_i444 {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
         }
@@ -1106,7 +1111,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             if c.is_gdi() || res.as_ref().is_err_and(|e| e.kind() != WouldBlock) {
                 stable_dxgi = 0;
             }
-        } else if allow_probe && !encoder.input_texture() && encoder_warmed_up
+        } else if allow_probe && !use_i444 && !encoder.input_texture() && encoder_warmed_up
             && stable_dxgi < 3 && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265)
         {
             stable_dxgi += 1;
@@ -1338,6 +1343,15 @@ fn setup_encoder(
     bool,
     Arc<Mutex<Option<Recorder>>>,
 )> {
+    if source.is_monitor() && Encoder::negotiated_codec() == CodecFormat::H265
+        && scrap::rext::wanted(c.width, c.height)
+    {
+        let fps = VIDEO_QOS.lock().unwrap().fps();
+        let gop = (client_record || record_incoming).then_some(240);
+        if let Some((encoder, cfg)) = scrap::rext::try_encoder(c.width, c.height, quality, fps, gop) {
+            return Ok((encoder, cfg, CodecFormat::H265, true, get_recorder(record_incoming, display_idx, false)));
+        }
+    }
     let encoder_cfg = get_encoder_config(
         &c,
         name.to_string(),

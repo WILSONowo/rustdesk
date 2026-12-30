@@ -478,6 +478,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 let mut rx_clip_client = rx_clip_client_holder.0.lock().await;
 
+                let mut rext_advertised = false;
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
@@ -615,6 +616,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            if self.is_connected && self.handler.is_default() {
+                                let available = scrap::rext::available(false);
+                                if available != rext_advertised {
+                                    rext_advertised = available;
+                                    let msg = self.handler.lc.read().unwrap().update_supported_decodings();
+                                    if self.sender.send(Data::Message(msg)).is_err() { break; }
+                                }
+                            }
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {

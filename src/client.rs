@@ -4384,7 +4384,11 @@ pub fn start_video_thread<F, T>(
                         // check invalid decoders
                         let mut should_update_supported = false;
                         if let Some(handler) = video_handler.as_mut() {
-                            if !handler.decoder.valid()
+                            if handler.decoder.rejected_rext() {
+                                // The RExt withdrawal goes through the normal capability update.
+                                // Keep the same codec available for 4:2:0.
+                                handler.fail_counter = 0;
+                            } else if !handler.decoder.valid()
                                 || handler.fail_counter >= MAX_DECODE_FAIL_COUNTER
                             {
                                 let mut lc = session.lc.write().unwrap();

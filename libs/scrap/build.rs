@@ -240,6 +240,7 @@ fn ffmpeg() {
 */
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(rev_rext)");
     println!("cargo:rustc-check-cfg=cfg(rev_decoder_output)");
     let decoder = "../../.cache/hwcodec-output/src/ffmpeg_ram/decode.rs";
     if std::path::Path::new(decoder).is_file() {
@@ -265,7 +266,16 @@ fn main() {
     env::remove_var("CARGO_CFG_TARGET_FEATURE");
     env::set_var("CARGO_CFG_TARGET_FEATURE", "crt-static");
 
-    find_package("libyuv");
+    let yuv = find_package("libyuv");
+    if cfg!(feature = "hwcodec") && matches!(target_os.as_str(), "windows" | "linux")
+        && env::var_os("VCPKG_ROOT").is_some() && !cfg!(feature = "linux-pkg-config")
+    {
+        println!("cargo:rerun-if-changed=src/common/rext/native.c");
+        let mut build = cc::Build::new();
+        if target_os == "windows" { build.static_crt(true); }
+        build.includes(yuv).std("c11").file("src/common/rext/native.c").compile("rev_rext");
+        println!("cargo:rustc-cfg=rev_rext");
+    }
     gen_vcpkg_package("libvpx", "vpx_ffi.h", "vpx_ffi.rs", "^[vV].*");
     gen_vcpkg_package("aom", "aom_ffi.h", "aom_ffi.rs", "^(aom|AOM|OBU|AV1).*");
     gen_vcpkg_package("libyuv", "yuv_ffi.h", "yuv_ffi.rs", ".*");

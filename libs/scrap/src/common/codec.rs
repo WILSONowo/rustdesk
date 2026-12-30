@@ -113,6 +113,8 @@ pub struct Decoder {
     h264_ram: Option<HwRamDecoder>,
     #[cfg(feature = "hwcodec")]
     h265_ram: Option<HwRamDecoder>,
+    #[cfg(rev_rext)]
+    rext: crate::rext::Receiver,
     #[cfg(feature = "vram")]
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
@@ -333,12 +335,21 @@ impl Encoder {
         ENCODE_CODEC_FORMAT.lock().unwrap().clone()
     }
 
+    pub fn rext_for_all() -> bool {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        crate::rext::policy::eligible(peers.values().map(|d| (
+            d.prefer_chroma == Chroma::I444.into(), d.ability_h265 > 0 && d.i444.h265,
+            d.prefer == PreferCodec::Auto.into() || d.prefer == PreferCodec::H265.into(),
+        ))) && crate::rext::available(true)
+    }
+
     pub fn supported_encoding() -> SupportedEncoding {
         #[allow(unused_mut)]
         let mut encoding = SupportedEncoding {
             vp8: true,
             av1: !disable_av1(),
             i444: Some(CodecAbility {
+                h265: crate::rext::available(true),
                 vp9: true,
                 av1: true,
                 ..Default::default()
@@ -500,6 +511,9 @@ impl Decoder {
                 _ => {}
             }
         }
+        if decoding.ability_h265 > 0 && crate::rext::available(false) {
+            decoding.i444.mut_or_insert_default().h265 = true;
+        }
         decoding
     }
 
@@ -612,6 +626,8 @@ impl Decoder {
             h264_ram,
             #[cfg(feature = "hwcodec")]
             h265_ram,
+            #[cfg(rev_rext)]
+            rext: Default::default(),
             #[cfg(feature = "vram")]
             h264_vram,
             #[cfg(feature = "vram")]
@@ -629,6 +645,13 @@ impl Decoder {
 
     pub fn format(&self) -> CodecFormat {
         self.format
+    }
+
+    pub fn rejected_rext(&self) -> bool {
+        #[cfg(rev_rext)]
+        return self.rext.rejected;
+        #[cfg(not(rev_rext))]
+        false
     }
 
     pub fn valid(&self) -> bool {
@@ -685,6 +708,27 @@ impl Decoder {
             }
             #[cfg(any(feature = "hwcodec", feature = "vram"))]
             video_frame::Union::H265s(h265s) => {
+                #[cfg(rev_rext)]
+                {
+                    let first = h265s.frames.first().filter(|f| f.key);
+                    let rext = first.and_then(|f| crate::rext::policy::idr(&f.data));
+                    if rext == Some(false) && self.rext.active() {
+                        self.rext = Default::default();
+                    }
+                    if rext == Some(true) || self.rext.active() {
+                        *_pixelbuffer = true;
+                        let skip = self.skip_rgb && first.is_none();
+                        let result = self.rext.handle(h265s, rgb, skip);
+                        if result.is_err() {
+                            self.rext.rejected = true;
+                            crate::rext::revoke(false);
+                        } else {
+                            *chroma = Some(Chroma::I444);
+                            self.rgb_deferred = skip;
+                        }
+                        return result;
+                    }
+                }
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h265_vram {
