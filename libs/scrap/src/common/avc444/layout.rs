@@ -1,4 +1,5 @@
 //! Full-screen AVC444v2 B1..B9, MS-RDPEGFX 3.3.8.3.3. Compact NV12 views.
+use std::convert::TryInto;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Size(pub usize, pub usize);
 impl Size {

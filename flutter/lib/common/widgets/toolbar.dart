@@ -1098,7 +1098,7 @@ TToggleMenu trueColorMenu(FFI ffi) {
       sessionId: sid, arg: 'rev-avc444-available');
   bool rext() => bind.sessionGetToggleOptionSync(
       sessionId: sid, arg: 'rev-rext-available');
-  final available = supported && supportsTrueColor(codec, rext: rext(), avc: avc(), avc: avc());
+  final available = supported && supportsTrueColor(codec, rext: rext(), avc: avc());
   final enabled = bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
   final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
   final zh = lang == 'cn' || lang == 'tw' || (lang.isEmpty ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : lang).startsWith('zh');
@@ -1121,7 +1121,7 @@ TToggleMenu trueColorMenu(FFI ffi) {
     child: optionHelpLabel('True color (4:4:4)', tip),
     onChanged: !available && !enabled ? null : (v) async {
       if (v == null || ffi.closed || sid != ffi.sessionId ||
-          (v && !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat, rext: rext()))) return;
+          (v && !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat, rext: rext(), avc: avc()))) return;
       if (bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444) != v) {
         await bind.sessionToggleOption(sessionId: sid, value: kOptionI444);
         await bind.sessionChangePreferCodec(sessionId: sid);
