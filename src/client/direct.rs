@@ -80,6 +80,7 @@ pub(super) async fn connect(peer: &str) -> ResultType<(Stream, Option<Vec<u8>>)>
         .map(String::as_str)
         .unwrap_or_default();
     let mut conn = open(peer).await?;
+    crate::diagnostics::transport();
     let pk = timeout(CONNECT_TIMEOUT, establish(&mut conn, pin)).await??;
     if pk.is_none() {
         // Reopen so the normal login loop receives the legacy Hash. Recovery

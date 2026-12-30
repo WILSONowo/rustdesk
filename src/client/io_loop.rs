@@ -90,6 +90,61 @@ use std::{
     },
 };
 
+// Use the existing authenticated TestDelay exchange, independent of desktop motion.
+// Require two unanswered probes, including after a suspended runtime wakes up.
+#[derive(Default)]
+struct ControlWatch {
+    response: Option<Instant>,
+    first_probe: Option<Instant>,
+    sent: u8,
+}
+
+#[derive(PartialEq, Debug)]
+enum WatchAction { Wait, Probe, Lost }
+
+impl ControlWatch {
+    fn answered(&mut self, now: Instant) {
+        if let Some(at) = self.first_probe.take() {
+            if let Some(t) = crate::diagnostics::frame() {
+                t.media_mark(0, 0, "probe_ack", now.duration_since(at).as_millis().min(60000) as u32);
+            }
+        }
+        self.sent = 0;
+        self.response = Some(now);
+    }
+
+    fn tick(&mut self, now: Instant) -> WatchAction {
+        let last = *self.response.get_or_insert(now);
+        if now.duration_since(last) < Duration::from_secs(2) { return WatchAction::Wait; }
+        let start = *self.first_probe.get_or_insert(now);
+        if self.sent >= 2 && now.duration_since(start) >= Duration::from_secs(2) {
+            return WatchAction::Lost;
+        }
+        if self.sent == 0 || (self.sent == 1 && now.duration_since(start) >= Duration::from_millis(750)) {
+            self.sent += 1;
+            return WatchAction::Probe;
+        }
+        WatchAction::Wait
+    }
+}
+
+#[test]
+fn mp74_static_screen_and_blackhole() {
+    let mut w = ControlWatch::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    for t in (0..60000).step_by(1000) {
+        w.answered(at(t));
+        assert_eq!(w.tick(at(t+999)), WatchAction::Wait);
+    }
+    assert_eq!(w.tick(at(61000)), WatchAction::Probe);
+    w.answered(at(61900));
+    assert_eq!(w.tick(at(62000)), WatchAction::Wait);
+    assert_eq!(w.tick(at(64000)), WatchAction::Probe);
+    assert_eq!(w.tick(at(65000)), WatchAction::Probe);
+    assert_eq!(w.tick(at(66000)), WatchAction::Lost);
+}
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_sender: MediaSender,
@@ -110,6 +165,7 @@ pub struct Remote<T: InvokeUiSession> {
     // The connection loop clears this when handling its result or a live clipboard update.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     initial_clipboard_pending: bool,
+    control: ControlWatch,
     first_frame: bool,
     connect_started: Instant,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -164,6 +220,7 @@ impl<T: InvokeUiSession> Remote<T> {
             direct_identity: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
+            control: ControlWatch::default(),
             first_frame: false,
             connect_started: Instant::now(),
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -268,7 +325,25 @@ impl<T: InvokeUiSession> Remote<T> {
                     crate::diagnostics::recovery(*since, "dial");
                     // Cancel a stalled dial by dropping the whole transport. Never
                     // resume a partial write, forward input or reuse peer approval.
-                    match time::timeout(Duration::from_secs(9), start()).await {
+                    let dial = time::timeout(Duration::from_secs(9), start());
+                    tokio::pin!(dial);
+                    let result = loop {
+                        tokio::select! {
+                            biased;
+                            result = &mut dial => break Some(result),
+                            _ = time::sleep(Duration::from_millis(500)), if !local.is_unspecified() && !local.is_loopback() => {
+                                let up = std::net::UdpSocket::bind((*local, 0)).is_ok();
+                                if up && missing {
+                                    break None;
+                                }
+                                missing = !up;
+                            }
+                        }
+                    };
+                    // Retire a dial on a vanished interface. Reuse the existing
+                    // wakeup above, without racing a second login.
+                    let Some(result) = result else { continue };
+                    match result {
                         Ok(Ok(value)) if value.0.0.is_secured() && value.0.2.as_ref() == Some(expected) => return Ok(value),
                         Ok(Ok(_)) => return Err(hbb_common::anyhow::anyhow!("Direct device identity mismatch")),
                         Ok(Err(error)) if !retry_network_error(&error.to_string()) => return Err(error),
@@ -418,7 +493,20 @@ impl<T: InvokeUiSession> Remote<T> {
                         media_label = media.label();
                         self.handler.set_connection_type(is_secured, direct || media.direct_only(), media_label);
                     }
+                    let refresh = media.refresh_deadline();
                     tokio::select! {
+                        _ = async { if let Some(at) = refresh { time::sleep_until(at).await; } }, if refresh.is_some() => {
+                            if media.retry_primary_frame() {
+                                crate::diagnostics::media_mark(0, 0, "video_refresh");
+                                if peer.send(&crate::client::LoginConfigHandler::refresh()).await.is_err() {
+                                    crate::diagnostics::ended("control_write");
+                                    if !self.recover_transport(round, recovery_key.as_deref(), local) {
+                                        self.handler.msgbox("error", "Disconnected", "Connection reset", "");
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                         event = media.next() => {
                             match event {
                                 crate::multipath::Event::Send(signal) => {
@@ -532,6 +620,31 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler.msgbox("restarting-show", "Restarting remote device", "Connection in progress. Please wait.", "");
                                 break;
                             }
+                            if self.is_connected && recovery_key.is_some() &&
+                                !self.handler.is_restarting_remote_device() {
+                                let action = self.control.tick(Instant::now());
+                                let failed = match action {
+                                    WatchAction::Wait => false,
+                                    WatchAction::Lost => true,
+                                    WatchAction::Probe => {
+                                        crate::diagnostics::control(true);
+                                        crate::diagnostics::media_mark(0, 0, "probe");
+                                        let mut probe = Message::new();
+                                        probe.set_test_delay(TestDelay { from_client: true, ..Default::default() });
+                                        // On timeout discard this transport, including any partial record.
+                                        !matches!(time::timeout(Duration::from_secs(2), peer.send(&probe)).await, Ok(Ok(())))
+                                    }
+                                };
+                                if failed {
+                                    crate::diagnostics::media_mark(0, 0, "probe_timeout");
+                                    crate::diagnostics::issue("timeout");
+                                    crate::diagnostics::ended(if action == WatchAction::Lost { "read_timeout" } else { "control_write" });
+                                    if !self.recover_transport(round, recovery_key.as_deref(), local) {
+                                        self.handler.msgbox("error", "Disconnected", "Timeout", "");
+                                    }
+                                    break;
+                                }
+                            }
                             let rx_progress = peer.rx_progress();
                             // `None` for transports that report none, and it never changes for a
                             // given one, so they are inert here.
@@ -595,9 +708,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 || self.video_threads.values().map(|v| v.video_queue.read().unwrap().len()).max().unwrap_or_default(),
                                 self.video_format, &peer,
                             );
-                            if media.retry_primary_frame() {
-                                allow_err!(peer.send(&crate::client::LoginConfigHandler::refresh()).await);
-                            }
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -2085,6 +2195,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         {
                             allow_err!(peer.send(&client::LoginConfigHandler::refresh()).await);
                         }
+                        self.control.answered(Instant::now());
                         self.is_connected = true;
                         self.handler.input_ready.store(true, Ordering::Release);
                     }
@@ -2749,6 +2860,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    self.control.answered(Instant::now());
+                    crate::diagnostics::control(false);
                     if !t.from_client {
                         crate::diagnostics::delay(t.last_delay);
                     }

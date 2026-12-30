@@ -22,7 +22,7 @@ const CAPACITY: usize = 32;
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 static WORKER: OnceLock<bool> = OnceLock::new();
 static WAKE: Notify = Notify::const_new();
-static PENDING: Mutex<VecDeque<(Generation, Vec<u8>)>> = Mutex::new(VecDeque::new());
+static PENDING: Mutex<VecDeque<(Generation, Vec<u8>, bool)>> = Mutex::new(VecDeque::new());
 
 // This local consent token is never serialized. A quick off-on transition
 // invalidates all old reports, including pending reports in other windows.
@@ -81,8 +81,11 @@ pub(super) fn submit(event: &Report, generation: Generation) {
         return;
     }
     let mut queue = PENDING.lock().unwrap();
-    if generation.process == epoch() && queue.len() < CAPACITY {
-        queue.push_back((generation, body));
+    if generation.process == epoch() && (queue.len() < CAPACITY || event.state == "ended") {
+        if queue.len() == CAPACITY { queue.pop_back(); }
+        let terminal = event.state == "ended";
+        if terminal { queue.push_front((generation, body, true)); }
+        else { queue.push_back((generation, body, false)); }
         WAKE.notify_one();
     }
 }
@@ -147,7 +150,7 @@ async fn worker() {
     let mut failures = 0u32;
     loop {
         let item = PENDING.lock().unwrap().pop_front();
-        let Some((generation, body)) = item else {
+        let Some((generation, body, mut terminal_retry)) = item else {
             WAKE.notified().await;
             continue;
         };
@@ -172,16 +175,25 @@ async fn worker() {
                     }
                 }
             };
+            if terminal_retry && status.is_none_or(|s| s.is_server_error()) {
+                terminal_retry = false;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if !confirmed(generation).await { break false; }
+                continue;
+            }
             if status != Some(reqwest::StatusCode::BAD_REQUEST) {
                 break status.is_some_and(|s| s.is_success());
             }
             let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&body) else { break false };
-            if json["detail"].as_object_mut().and_then(|d| d.remove("media")).is_none()
-                || !confirmed(generation).await { break false; }
+            let Some(d) = json["detail"].as_object_mut() else { break false };
+            if d.remove("health").is_none() && d.remove("media").is_none() { break false; }
+            d.remove("media");
+            d.remove("reasons");
+            if !confirmed(generation).await { break false; }
             body = json.to_string().into_bytes();
         };
         failures = if ok { 0 } else { (failures + 1).min(6) };
-        // Never retry an old event. A subsequent cumulative sample replaces it.
+        // Periodic samples remain lossy. Only a terminal report gets one retry.
         tokio::time::sleep(Duration::from_millis(250 << failures)).await;
     }
 }
@@ -206,7 +218,7 @@ mod tests {
                 process: before,
                 consent: 1,
             },
-            vec![0],
+            vec![0], false,
         ));
         revoke();
         assert_ne!(before, epoch());

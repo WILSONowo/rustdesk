@@ -448,6 +448,7 @@ impl Route {
             return false;
         }
         let old = self.running.replace(trial.job);
+        if old.is_some() { crate::diagnostics::media_mark(self.attempt, self.family, "replaced"); }
         self.attempt = trial.number;
         self.stream_floor = 0;
         crate::diagnostics::media_mark(self.attempt, family, "ready");
@@ -554,6 +555,10 @@ impl Route {
                         "media: authenticated {} attempt={attempt} elapsed_ms={}",
                         super::transport::label(link.family()), started.elapsed().as_millis()
                     );
+                    let connection = match &link {
+                        super::transport::Link::Direct(d) => Some(d.conn.clone()),
+                        _ => None,
+                    };
                     if let Err(e) = pipe::serve(
                         link,
                         role,
@@ -570,6 +575,8 @@ impl Route {
                     {
                         if let Some(t) = &timing {
                             let stage = match e.to_string().as_str() {
+                                "relay remained preferable" => "candidate",
+                                "control closed" => "control_closed",
                                 "media liveness expired" => "silent",
                                 "media path degraded" => "quality",
                                 "recheck expired" => "recheck_timeout",
@@ -580,7 +587,12 @@ impl Route {
                                 "video queue stalled" => "queue",
                                 "media switch not confirmed" => "switch_timeout",
                                 _ if e.is::<tokio::time::error::Elapsed>() => "stream_timeout",
-                                _ => "transport",
+                                _ => match connection.as_ref().and_then(|c| c.close_reason()) {
+                                    Some(quinn::ConnectionError::TimedOut) => "quic_idle",
+                                    Some(quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::ConnectionClosed(_)) => "quic_close",
+                                    _ if e.is::<quinn::ReadExactError>() || e.is::<quinn::ReadError>() || e.is::<quinn::WriteError>() => "stream_closed",
+                                    _ => "transport",
+                                },
                             };
                             t.media_mark(attempt, family, stage, 0);
                         }
@@ -928,13 +940,17 @@ impl Route {
     }
 
     // Do not treat an idle desktop as packet loss. Only retry after an actual route change.
+    pub fn refresh_deadline(&self) -> Option<Instant> {
+        self.primary_refresh.map(|(at, _)| at + Duration::from_millis(280))
+    }
+
     pub fn retry_primary_frame(&mut self) -> bool {
         let Some((since, mask)) = self.primary_refresh else { return false; };
         if self.active() || self.primary_lost || self.refresh_displays & mask == 0 {
             self.primary_refresh = None;
             return false;
         }
-        if since.elapsed() < Duration::from_millis(750) { return false; }
+        if since.elapsed() < Duration::from_millis(280) { return false; }
         self.primary_refresh = None;
         true
     }

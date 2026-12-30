@@ -86,6 +86,7 @@ impl Offer {
         }
         let index = (attempt.saturating_sub(1) % nodes.len() as u64) as usize;
         Some(Path {
+            slot: (index + 1).min(255) as u32,
             node: nodes.get(index)?.clone(),
             ticket: self.ticket,
             id,
@@ -95,6 +96,7 @@ impl Offer {
 }
 
 pub(super) struct Path {
+    pub slot: u32,
     node: String,
     ticket: Bytes,
     id: Identity,

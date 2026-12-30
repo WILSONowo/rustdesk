@@ -1287,13 +1287,15 @@ impl Connection<'_> {
                         continue;
                     }
                     if let Some(t) = &mut ticket { t.start(1); }
-                    if fallback {
+                    // Keep reading control and heartbeat messages while a TCP
+                    // picture drains, including LAN and pre-switch desktop sessions.
+                    if fallback || (conn.is_authed_remote_conn() && matches!(&*conn.stream, Stream::Tcp(t) if t.is_secured())) {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             if (0..64).contains(&vf.display) {
                                 let bit = 1u64 << vf.display;
                                 if crate::video_timing::starts_group(vf) {
                                     need_key &= !bit;
-                                } else if instant.elapsed() >= Duration::from_millis(240) || need_key & bit != 0 {
+                                } else if ((fallback || !conn.video_ack_required) && instant.elapsed() >= Duration::from_millis(240)) || need_key & bit != 0 {
                                     let first = need_key & bit == 0;
                                     need_key |= bit;
                                     if first || last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_millis(750)) {
@@ -3514,6 +3516,7 @@ impl Connection<'_> {
             } else {
                 if let Some(tm) = self.last_test_delay {
                     self.last_test_delay = None;
+                    crate::diagnostics::control(false);
                     let new_delay = tm.elapsed().as_millis() as u32;
                     video_service::VIDEO_QOS
                         .lock()

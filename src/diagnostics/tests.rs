@@ -245,3 +245,17 @@ fn mp66_pending_video_measured_before_completion() {
     assert!(queue.unwrap() >= 125 && write.is_some() && pending.is_none());
     assert_eq!(tx.observed_delays(), (None, None, None));
 }
+
+#[test]
+fn mp74_direct_health_requires_login() {
+    let mut t = trace(true);
+    t.report.detail.manual = true;
+    t.emit("failed");
+    assert_eq!(t.report.seq, 0);
+    t.report.stages.login = Some(0);
+    t.frame.media_mark(1,11,"candidate",0);
+    t.emit("ended");
+    assert_eq!(t.report.fallbacks,0);
+    assert_eq!(t.report.detail.reasons[0].stage,"candidate");
+    assert!(t.report.detail.health.is_some());
+}

@@ -242,7 +242,7 @@ pub(crate) async fn accept_direct(server: ServerPtr, mut stream: Stream, addr: S
         _ => return Ok(()),
     };
     drop(slot);
-    crate::diagnostics::watch(false, false, accept_traced_connection(
+    crate::diagnostics::watch(false, secure, accept_traced_connection(
         server, stream, addr, secure, ConnectionMeta::default(), true,
     )).await
 }
@@ -266,6 +266,7 @@ async fn accept_traced_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
+    if direct { crate::diagnostics::manual(); }
     crate::diagnostics::transport();
     crate::diagnostics::connected(if meta.initial_quic {
         "QUIC/IPv6"
@@ -275,7 +276,7 @@ async fn accept_traced_connection(
         "Relay"
     } else if meta.is_kcp {
         if addr.is_ipv6() { "IPv6" } else { "UDP" }
-    } else if meta.allow_media_route {
+    } else if direct || meta.allow_media_route {
         if addr.is_ipv6() { "TCP/IPv6" } else { "TCP/IPv4" }
     } else {
         "unknown"

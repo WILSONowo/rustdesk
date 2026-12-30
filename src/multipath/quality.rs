@@ -17,6 +17,20 @@ const DEAD: Duration = Duration::from_millis(1500);
 
 // Network jitter can deliver consecutive authenticated pings together.
 // Ignore duplicates and bursts without extending the liveness deadline.
+// A late echo from one of the last two rounds proves life, but is
+// neither a fresh RTT sample nor grounds to promote this path.
+fn live_echo(id: u32, round: u32, last: u32) -> bool {
+    id > last && id <= round && round - id <= 2
+}
+
+#[test]
+fn mp74_late_echo_is_bounded_and_monotonic() {
+    assert!(live_echo(8, 10, 7));
+    assert!(!live_echo(8, 10, 8));
+    assert!(!live_echo(8, 11, 7));
+    assert!(!live_echo(11, 10, 7));
+}
+
 fn accept_ping(id: u32, round: u32, gap: Duration) -> bool {
     id > round && (round == 0 || gap >= Duration::from_millis(50))
 }
@@ -231,6 +245,7 @@ pub(super) async fn monitor(
     let mut used = 0;
     let mut outstanding = None;
     let mut last_echo = 0;
+    let mut last_pong = 0;
     let mut last_ping = sent;
     let mut recheck = Recheck::default();
     let mut tick = sent;
@@ -311,7 +326,11 @@ pub(super) async fn monitor(
                 round = round.checked_add(1).ok_or_else(|| anyhow!("end of media round counter"))?;
                 sent = Instant::now();
                 pulse.send(round)?;
-                tx.try_send(signal(Kind::PING, attempt, round))?;
+                // Comparison samples can expire while TCP drains. Do not tear
+                // down an authenticated media path merely because this queue is full.
+                if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(signal(Kind::PING, attempt, round)) {
+                    bail!("control closed");
+                }
             }
             echo = read_proof(&mut proof, &mut token, &mut used) => {
                 let id = echo?;
@@ -332,9 +351,10 @@ pub(super) async fn monitor(
             packet = pulse.receive() => {
                 let id = packet?;
                 if role == Role::Host {
-                    if id == round && direct.is_none() {
-                        direct = Some(sent.elapsed());
+                    if live_echo(id, round, last_pong) {
+                        last_pong = id;
                         last_direct = Instant::now();
+                        if id == round { direct = Some(sent.elapsed()); }
                     }
                 } else if accept_ping(id, round, last_ping.elapsed()) {
                     last_ping = Instant::now();
@@ -351,7 +371,10 @@ pub(super) async fn monitor(
                 match (role, msg.kind.enum_value()) {
                     (Role::Viewer, Ok(Kind::PING)) if msg.sample > last_relay_ping => {
                         last_relay_ping = msg.sample;
-                        tx.try_send(signal(Kind::PONG, attempt, last_relay_ping))?;
+                        if let Err(mpsc::error::TrySendError::Closed(_)) =
+                            tx.try_send(signal(Kind::PONG, attempt, last_relay_ping)) {
+                            bail!("control closed");
+                        }
                     }
                     (Role::Viewer, Ok(Kind::RESCUE)) if capable && ready => ready = false,
                     (Role::Viewer, Ok(Kind::PREPARE)) if !ready => {

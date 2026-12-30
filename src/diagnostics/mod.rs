@@ -143,7 +143,22 @@ struct Recovery {
 }
 
 #[derive(Default, Serialize)]
+struct Health {
+    control_ms: Option<u32>,
+    capture_ms: Option<u32>,
+    encode_ms: Option<u32>,
+    encode_gap_ms: Option<u32>,
+    receive_ms: Option<u32>,
+    decode_ms: Option<u32>,
+    submit_ms: Option<u32>,
+    paint_ms: Option<u32>,
+    probes: u16,
+}
+
+#[derive(Default, Serialize)]
 struct Detail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<Health>,
     #[serde(skip_serializing_if = "str::is_empty")]
     end: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -278,6 +293,7 @@ struct Trace {
 // The decoder and Flutter callback run on different threads. They receive
 // just a clock and three once-only marks, never access to the full trace.
 pub(crate) struct Frame {
+    activity: Activity,
     start: Instant,
     decoded: AtomicU32,
     submitted: AtomicU32,
@@ -457,6 +473,26 @@ pub(crate) fn media_mark(attempt: u64, family: u32, stage: &'static str) {
     if let Some(frame) = frame() { frame.media_mark(attempt, family, stage, 0); }
 }
 
+#[derive(Default)]
+struct Activity {
+    control: AtomicU32,
+    capture: AtomicU32,
+    encode: AtomicU32,
+    encode_gap: AtomicU32,
+    decode: AtomicU32,
+    submit: AtomicU32,
+    paint: AtomicU32,
+    probes: AtomicU32,
+}
+
+pub(crate) fn control(probe: bool) {
+    with(|t| {
+        let a = &t.frame.activity;
+        if probe { a.probes.fetch_add(1, Ordering::Relaxed); }
+        else { a.control.store(elapsed(t.start).max(1), Ordering::Relaxed); }
+    });
+}
+
 impl Frame {
     pub(crate) fn media_mark(&self, attempt: u64, family: u32, stage: &'static str, value: u32) {
         let mut events = self.media.lock().unwrap();
@@ -464,7 +500,7 @@ impl Frame {
         events.push(MediaMark { attempt, family, stage, ms: elapsed(self.start), value });
         if matches!(stage, "silent" | "quality" | "queue" | "switch_timeout" | "stream_timeout"
             | "transport" | "peer_fallback" | "rescue" | "upload_full" | "key_timeout" | "upload_closed"
-            | "recheck_timeout" | "frame_open" | "frame_write" | "proof_write" | "backup_write" | "fallback") {
+            | "recheck_timeout" | "frame_open" | "frame_write" | "proof_write" | "backup_write" | "fallback" | "candidate" | "replaced" | "quic_idle" | "quic_close" | "stream_closed" | "control_closed") {
             let mut reasons = self.reasons.lock().unwrap();
             if let Some(entry) = reasons.iter_mut().find(|e| e.stage == stage) {
                 entry.count = entry.count.saturating_add(1);
@@ -512,6 +548,9 @@ impl Frame {
     }
 
     pub(crate) fn playback_result(&self, submitted: bool, skipped: bool) {
+        let now = elapsed(self.start).max(1);
+        self.activity.decode.store(now, Ordering::Relaxed);
+        if submitted { self.activity.submit.store(now, Ordering::Relaxed); }
         if submitted && self.await_submit.load(Ordering::Acquire) { self.after_key(); }
         let mut v = self.playback.lock().unwrap();
         if v.decoded < 1_000_000 {
@@ -524,6 +563,13 @@ impl Frame {
         self.submitted.load(Ordering::Relaxed) != 0
     }
     pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
+        let now = elapsed(self.start).max(1);
+        let a = &self.activity;
+        let prev = a.encode.fetch_max(now, Ordering::Relaxed);
+        if prev != 0 { a.encode_gap.fetch_max(now.saturating_sub(prev), Ordering::Relaxed); }
+        if let Some(c) = SOURCE.get() {
+            a.capture.fetch_max(now.saturating_sub(elapsed(c.at)).max(1), Ordering::Relaxed);
+        }
         if let (Some(c), Some(cost)) = (SOURCE.get(), COSTS.get()) {
             if let Ok(mut samples) = self.pipeline.try_lock() {
                 samples.push(c.method, c.acceleration, cost);
@@ -552,6 +598,7 @@ impl Frame {
     }
     pub(crate) fn painted(&self) {
         if self.decoded.load(Ordering::Relaxed) > 0 {
+            self.activity.paint.store(elapsed(self.start).max(1), Ordering::Relaxed);
             self.mark(&self.painted);
         }
     }
@@ -660,6 +707,7 @@ impl Trace {
             kbps_sum: 0,
             first_reported: false,
             frame: Arc::new(Frame {
+                activity: Activity::default(),
                 start,
                 decoded: 0.into(),
                 submitted: 0.into(),
@@ -691,7 +739,7 @@ impl Trace {
     }
 
     fn emit(&mut self, state: &'static str) {
-        if self.report.role == "host" && self.report.stages.login.is_none() {
+        if (self.report.role == "host" || self.report.detail.manual) && self.report.stages.login.is_none() {
             return;
         }
         let r = &mut self.report;
@@ -726,6 +774,21 @@ impl Trace {
             }
         }
         r.duration_ms = elapsed(self.start).max(1);
+        let a = &self.frame.activity;
+        let age = |v: u32| r.duration_ms.saturating_sub(v).min(60000);
+        if r.stages.login.is_some() {
+            r.detail.health = Some(Health {
+                control_ms: read(&a.control).map(age),
+                capture_ms: read(&a.capture).map(age),
+                encode_ms: read(&a.encode).map(age),
+                encode_gap_ms: read(&a.encode_gap).map(|v| v.min(60000)),
+                receive_ms: self.last_frame.map(age),
+                decode_ms: read(&a.decode).map(age),
+                submit_ms: read(&a.submit).map(age),
+                paint_ms: read(&a.paint).map(age),
+                probes: a.probes.load(Ordering::Relaxed).min(65535) as u16,
+            });
+        }
         r.detail.authenticated_ms = read(&self.frame.authenticated).filter(|ms| *ms <= r.duration_ms);
         self.last_upload = Instant::now();
         upload::submit(r, self.generation);

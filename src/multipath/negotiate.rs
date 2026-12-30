@@ -253,6 +253,7 @@ impl Policy {
             );
             predict::prioritize(&mut local, &remotes, have_prediction, tip);
         }
+        let slot = udp.as_ref().map(|p| p.slot);
         let mut link = transport::race(
             local,
             remotes,
@@ -268,6 +269,11 @@ impl Policy {
             self.pk,
         )
         .await?;
+        if link.family() == quic_relay::FAMILY {
+            if let (Some(t), Some(slot)) = (&check.timing, slot) {
+                t.media_mark(attempt, link.family(), "relay_slot", slot);
+            }
+        }
         if mp3 && frame_streams && candidates.frame_streams {
             if let transport::Link::Direct(link) = &mut link {
                 if role == Role::Viewer {

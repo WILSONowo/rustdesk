@@ -63,7 +63,7 @@ impl Identity {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(peer.to_vec()))?;
         let mut transport = TransportConfig::default();
-        if primary {
+        if primary || relayed {
             transport.keep_alive_interval(Some(Duration::from_secs(2)));
         }
         if relayed {
