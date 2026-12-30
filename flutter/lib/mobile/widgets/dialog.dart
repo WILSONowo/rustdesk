@@ -1,3 +1,4 @@
+import '../../models/model.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -250,26 +251,67 @@ TextFormField serverSettingsTextFormField({
   );
 }
 
-void setPrivacyModeDialog(
-  OverlayDialogManager dialogManager,
-  List<TToggleMenu> privacyModeList,
-  RxString privacyModeState,
-) async {
-  dialogManager.dismissAll();
-  dialogManager.show((setState, close, context) {
-    return CustomAlertDialog(
-      title: Text(translate('Privacy mode')),
-      content: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: privacyModeList
-              .map((value) => CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    title: value.child,
-                    value: value.value,
-                    onChanged: value.onChanged,
-                  ))
-              .toList()),
-    );
-  }, backDismiss: true, clickMaskDismiss: true);
+void setPrivacyModeDialog(OverlayDialogManager manager, FFI ffi, String id, RxString state) {
+  manager.show((setState, close, context) => CustomAlertDialog(
+    title: Text(translate('Privacy mode')),
+    content: PrivacyControls(ffi, id, state, nested: true),
+  ), backDismiss: true, clickMaskDismiss: true);
+}
+
+class PrivacyControls extends StatelessWidget {
+  final FFI ffi;
+  final String id;
+  final RxString state;
+  final bool nested;
+  const PrivacyControls(this.ffi, this.id, this.state, {this.nested = false});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: ffi.ffiModel,
+    builder: (context, _) => Obx(() {
+      final m = ffi.ffiModel;
+      final active = state.isNotEmpty;
+      if (ffi.closed || (!active && !(m.pi.features.privacyMode && m.keyboard))) {
+        return const SizedBox.shrink();
+      }
+      final items = toolbarPrivacyMode(state, context, id, ffi);
+      final waiting = m.privacyPending.value;
+      if (!nested && items.length > 1) {
+        return ListTile(contentPadding: EdgeInsets.zero, visualDensity: VisualDensity.compact,
+          title: Text(translate('Privacy mode')),
+          onTap: m.viewOnly ? null : () => setPrivacyModeDialog(ffi.dialogManager, ffi, id, state));
+      }
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        if (waiting) const LinearProgressIndicator(),
+        for (final item in items)
+          CheckboxListTile(contentPadding: EdgeInsets.zero, visualDensity: VisualDensity.compact,
+            title: item.child, value: item.value,
+            onChanged: waiting || item.onChanged == null || m.viewOnly || (!m.keyboard && !item.value)
+              ? null : (value) async {
+                if (m.privacyPending.value || ffi.closed || m.viewOnly ||
+                    (value == true && (!m.keyboard || m.permissions['privacy_mode'] == false))) return;
+                final started = togglePrivacyModeTime;
+                final reply = m.privacyReply;
+                final sid = ffi.sessionId;
+                final epoch = ++m.privacyRequest;
+                m.privacyPending.value = true;
+                try {
+                  await item.onChanged!(value);
+                  if (reply == m.privacyReply && started != togglePrivacyModeTime) {
+                    await Future.any([
+                      m.privacyDone.future,
+                      Future<void>.delayed(const Duration(seconds: 12)),
+                    ]);
+                    if (reply == m.privacyReply && m.privacyPending.value &&
+                        !ffi.closed && ffi.sessionId == sid) showToast(translate('Timeout'));
+                  }
+                } catch (_) {
+                  if (!ffi.closed && sid == ffi.sessionId) showToast(translate('Failed'));
+                } finally {
+                  if (epoch == m.privacyRequest) m.finishPrivacyRequest();
+                }
+              }),
+      ]);
+    }),
+  );
 }

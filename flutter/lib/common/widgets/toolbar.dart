@@ -1,3 +1,4 @@
+import 'session_edits.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -186,7 +187,7 @@ class TRadioMenu<T> {
   final Widget child;
   final T value;
   final T groupValue;
-  final ValueChanged<T?>? onChanged;
+  final FutureOr<void> Function(T?)? onChanged;
   final String? actionId;
 
   TRadioMenu(
@@ -200,7 +201,8 @@ class TRadioMenu<T> {
 class TToggleMenu {
   final Widget child;
   final bool value;
-  final ValueChanged<bool?>? onChanged;
+  bool get isTrueColor => actionId == kShortcutActionToggleTrueColor;
+  final FutureOr<void> Function(bool?)? onChanged;
   final String? actionId;
   TToggleMenu(
       {required this.child,
@@ -690,6 +692,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
   // blockUserInput
   if (isDefaultConn &&
+      (!ffiModel.viewOnly || BlockInputState.find(id).value) &&
       ffi.ffiModel.keyboard &&
       ffi.ffiModel.permissions['block_input'] != false &&
       pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
@@ -699,6 +702,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             '${BlockInputState.find(id).value ? 'Unb' : 'B'}lock user input'))),
         onPressed: () {
           RxBool blockInput = BlockInputState.find(id);
+          if (ffiModel.viewOnly && !blockInput.value) return;
           bind.sessionToggleOption(
               sessionId: sessionId,
               value: '${blockInput.value ? 'un' : ''}block-input');
@@ -822,11 +826,14 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
     BuildContext context, String id, FFI ffi) async {
   final groupValue =
       await bind.sessionGetViewStyle(sessionId: ffi.sessionId) ?? '';
-  void onChanged(String? value) async {
+  final sid = ffi.sessionId;
+  Future<void> onChanged(String? value) async {
     if (value == null) return;
-    bind
-        .sessionSetViewStyle(sessionId: ffi.sessionId, value: value)
-        .then((_) => ffi.canvasModel.updateViewStyle());
+    await SessionEdits.run(ffi, () async {
+      if (ffi.sessionId != sid || ffi.closed) return;
+      await bind.sessionSetViewStyle(sessionId: sid, value: value);
+      if (ffi.sessionId == sid) await ffi.canvasModel.updateViewStyle();
+    });
   }
 
   return _registerRadioMenuShortcuts(ffi, [
@@ -851,13 +858,20 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
   ], ownedActionIds: _kToolbarViewStyleActionIds);
 }
 
+Future<void> setSessionQuality(FFI ffi, SessionID sid, String value) =>
+    SessionEdits.run(ffi, () async {
+      if (sid == ffi.sessionId && !ffi.closed) {
+        await bind.sessionSetImageQuality(sessionId: sid, value: value);
+      }
+    });
+
 Future<List<TRadioMenu<String>>> toolbarImageQuality(
     BuildContext context, String id, FFI ffi) async {
   final sid = ffi.sessionId;
   final groupValue = await bind.sessionGetImageQuality(sessionId: sid) ?? '';
   onChanged(String? value) async {
     if (value == null) return;
-    await bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: value);
+    await setSessionQuality(ffi, sid, value);
   }
 
   return _registerRadioMenuShortcuts(ffi, [
@@ -883,9 +897,11 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
       child: Text(translate('Custom')),
       value: kRemoteImageQualityCustom,
       groupValue: groupValue,
-      onChanged: (value) {
-        onChanged(value);
-        customImageQualityDialog(ffi.sessionId, id, ffi);
+      onChanged: (value) async {
+        await onChanged(value);
+        if (sid == ffi.sessionId && !ffi.closed) {
+          await customImageQualityDialog(sid, id, ffi);
+        }
       },
     ),
   ], ownedActionIds: _kToolbarImageQualityActionIds);
@@ -894,7 +910,8 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
 Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi,
     {ValueChanged<int>? onLoaded}) async {
   if (ffi.connType != ConnType.defaultConn ||
-      versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0) return [];
+      (versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0 &&
+          !ffi.ffiModel.pi.platformAdditions.containsKey('rev_display_hz'))) return [];
   final sid = ffi.sessionId;
   if (await bind.mainIsUsingPublicServer()) {
     try {
@@ -930,9 +947,8 @@ Future<List<TRadioMenu<String>>> toolbarCodec(
   final sessionId = ffi.sessionId;
   final alternativeCodecs =
       await bind.sessionAlternativeCodecs(sessionId: sessionId);
-  final groupValue = await bind.sessionGetOption(
-          sessionId: sessionId, arg: kOptionCodecPreference) ??
-      '';
+  final saved = await bind.sessionGetOption(sessionId: sessionId, arg: kOptionCodecPreference);
+  final groupValue = saved == null || saved.isEmpty ? 'auto' : saved;
   final List<bool> codecs = [];
   try {
     final Map codecsJson = jsonDecode(alternativeCodecs);
@@ -955,9 +971,15 @@ Future<List<TRadioMenu<String>>> toolbarCodec(
   }
   onChanged(String? value) async {
     if (value == null) return;
-    await bind.sessionPeerOption(
-        sessionId: sessionId, name: kOptionCodecPreference, value: value);
-    bind.sessionChangePreferCodec(sessionId: sessionId);
+    await SessionEdits.run(ffi, () async {
+      if (sessionId != ffi.sessionId || ffi.closed) return;
+      await bind.sessionPeerOption(
+          sessionId: sessionId, name: kOptionCodecPreference, value: value);
+      final stored = await bind.sessionGetOption(sessionId: sessionId, arg: kOptionCodecPreference);
+      if ((stored == null || stored.isEmpty ? 'auto' : stored) == value) {
+        await bind.sessionChangePreferCodec(sessionId: sessionId);
+      }
+    });
   }
 
   TRadioMenu<String> radio(
@@ -992,81 +1014,42 @@ Future<List<TToggleMenu>> toolbarCursor(
   final pi = ffiModel.pi;
   final sessionId = ffi.sessionId;
 
-  // show remote cursor
-  if (pi.platform != kPeerPlatformAndroid &&
-      !ffi.canvasModel.cursorEmbedded &&
-      !pi.isWayland) {
+  final canShow = pi.platform != kPeerPlatformAndroid &&
+      !ffi.canvasModel.cursorEmbedded && !pi.isWayland;
+  final canFollow = canShow && (versionCmp(pi.version, '1.2.4') >= 0 ||
+      pi.platformAdditions.containsKey('rev_display_hz')) &&
+      pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue &&
+      !bind.sessionIsMultiUiSession(sessionId: sessionId);
+  if (canShow) {
+    const show = 'show-remote-cursor';
+    const follow = 'follow-remote-cursor';
+    bool read(String key) => bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: key);
     final state = ShowRemoteCursorState.find(id);
-    final lockState = ShowRemoteCursorLockState.find(id);
-    final enabled = !ffiModel.viewOnly;
-    final option = 'show-remote-cursor';
-    if (pi.currentDisplay == kAllDisplayValue ||
-        bind.sessionIsMultiUiSession(sessionId: sessionId)) {
-      lockState.value = false;
+    final lock = ShowRemoteCursorLockState.find(id);
+    void sync() {
+      lock.value = read(follow);
+      state.value = ffiModel.viewOnly || read(show);
     }
-    v.add(TToggleMenu(
-        child: Text(translate('Show remote cursor')),
-        value: state.value,
-        actionId: kShortcutActionToggleShowRemoteCursor,
-        onChanged: enabled && !lockState.value
-            ? (value) async {
-                if (value == null) return;
-                await bind.sessionToggleOption(
-                    sessionId: sessionId, value: option);
-                state.value = bind.sessionGetToggleOptionSync(
-                    sessionId: sessionId, arg: option);
-              }
-            : null));
-  }
-  // follow remote cursor
-  if (pi.platform != kPeerPlatformAndroid &&
-      !ffi.canvasModel.cursorEmbedded &&
-      !pi.isWayland &&
-      versionCmp(pi.version, "1.2.4") >= 0 &&
-      pi.displays.length > 1 &&
-      pi.currentDisplay != kAllDisplayValue &&
-      !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
-    final option = 'follow-remote-cursor';
-    final value =
-        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    final showCursorOption = 'show-remote-cursor';
-    final showCursorState = ShowRemoteCursorState.find(id);
-    final showCursorLockState = ShowRemoteCursorLockState.find(id);
-    final showCursorEnabled = bind.sessionGetToggleOptionSync(
-        sessionId: sessionId, arg: showCursorOption);
-    showCursorLockState.value = value;
-    if (value && !showCursorEnabled) {
-      await bind.sessionToggleOption(
-          sessionId: sessionId, value: showCursorOption);
-      showCursorState.value = bind.sessionGetToggleOptionSync(
-          sessionId: sessionId, arg: showCursorOption);
+    sync();
+    Future<void> change(String key, bool? next) async {
+      if (next == null || ffi.closed || ffi.sessionId != sessionId ||
+          ffiModel.viewOnly || (key == show && read(follow))) return;
+      if (read(key) != next) {
+        await bind.sessionToggleOption(sessionId: sessionId, value: key);
+      }
+      if (!ffi.closed && sessionId == ffi.sessionId) sync();
     }
-    v.add(TToggleMenu(
-        child: Text(translate('Follow remote cursor')),
-        value: value,
-        actionId: kShortcutActionToggleFollowRemoteCursor,
-        onChanged: (value) async {
-          if (value == null) return;
-          await bind.sessionToggleOption(sessionId: sessionId, value: option);
-          value = bind.sessionGetToggleOptionSync(
-              sessionId: sessionId, arg: option);
-          showCursorLockState.value = value;
-          if (!showCursorEnabled) {
-            await bind.sessionToggleOption(
-                sessionId: sessionId, value: showCursorOption);
-            showCursorState.value = bind.sessionGetToggleOptionSync(
-                sessionId: sessionId, arg: showCursorOption);
-          }
-        }));
+    v.add(TToggleMenu(child: Text(translate('Show remote cursor')),
+        value: state.value, actionId: kShortcutActionToggleShowRemoteCursor,
+        onChanged: ffiModel.viewOnly || lock.value ? null : (v) => change(show, v)));
+    if (canFollow || lock.value) {
+      v.add(TToggleMenu(child: Text(translate('Follow remote cursor')),
+          value: read(follow), actionId: kShortcutActionToggleFollowRemoteCursor,
+          onChanged: ffiModel.viewOnly ? null : (v) => change(follow, v)));
+    }
   }
   // follow remote window focus
-  if (pi.platform != kPeerPlatformAndroid &&
-      !ffi.canvasModel.cursorEmbedded &&
-      !pi.isWayland &&
-      versionCmp(pi.version, "1.2.4") >= 0 &&
-      pi.displays.length > 1 &&
-      pi.currentDisplay != kAllDisplayValue &&
-      !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
+  if (canFollow) {
     final option = 'follow-remote-window';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
@@ -1074,7 +1057,7 @@ Future<List<TToggleMenu>> toolbarCursor(
         child: Text(translate('Follow remote window focus')),
         value: value,
         actionId: kShortcutActionToggleFollowRemoteWindow,
-        onChanged: (value) async {
+        onChanged: ffiModel.viewOnly ? null : (value) async {
           if (value == null) return;
           await bind.sessionToggleOption(sessionId: sessionId, value: option);
           value = bind.sessionGetToggleOptionSync(
@@ -1102,6 +1085,42 @@ Future<List<TToggleMenu>> toolbarCursor(
   }
   return _registerToggleMenuShortcuts(ffi, v,
       ownedActionIds: _kToolbarCursorActionIds);
+}
+
+TToggleMenu trueColorMenu(FFI ffi) {
+  final sid = ffi.sessionId;
+  final pi = ffi.ffiModel.pi;
+  final data = ffi.qualityMonitorModel.data;
+  final codec = data.codecFormat?.toUpperCase() ?? '';
+  final supported = pi.platformAdditions.containsKey('rev_display_hz') ||
+      versionCmp(pi.version, '1.2.4') >= 0;
+  final available = supported && supportsTrueColor(codec);
+  final enabled = bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
+  final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+  final zh = lang == 'cn' || lang == 'tw' || (lang.isEmpty ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : lang).startsWith('zh');
+  final reason = !supported
+      ? (zh ? '对端版本不支持。' : 'The remote version lacks support.')
+      : codec.isEmpty ? (zh ? '正在协商编码。' : 'Negotiating codec.')
+      : !available ? (zh ? '当前编码为 $codec。' : 'Current codec: $codec.')
+      : enabled && data.chroma != '4:4:4'
+          ? (zh ? '已请求真彩，等待协商。多人连接需全部支持并选择真彩。'
+                : 'Requested. All viewers must support and select true color.')
+          : '';
+  final tip = zh ? '文字和图形边缘更清晰。需要 VP9 或 AV1，可能增加性能和带宽开销。$reason'
+      : 'Sharper text and graphics. Requires VP9 or AV1 and may use more CPU and bandwidth. $reason';
+  return TToggleMenu(
+    actionId: kShortcutActionToggleTrueColor,
+    value: enabled,
+    child: optionHelpLabel('True color (4:4:4)', tip),
+    onChanged: !available ? null : (v) async {
+      if (v == null || ffi.closed || sid != ffi.sessionId ||
+          !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat)) return;
+      if (bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444) != v) {
+        await bind.sessionToggleOption(sessionId: sid, value: kOptionI444);
+        await bind.sessionChangePreferCodec(sessionId: sid);
+      }
+    },
+  );
 }
 
 Future<List<TToggleMenu>> toolbarDisplayToggle(
@@ -1132,9 +1151,9 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleMute,
-        onChanged: (value) {
+        onChanged: (value) async {
           if (value == null) return;
-          bind.sessionToggleOption(sessionId: sessionId, value: option);
+          await bind.sessionToggleOption(sessionId: sessionId, value: option);
         },
         child: Text(translate('Mute'))));
   }
@@ -1155,12 +1174,12 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     final value = bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: kOptionEnableFileCopyPaste);
     v.add(TToggleMenu(
-        value: value,
+        value: enabled && value,
         actionId: kShortcutActionToggleEnableFileCopyPaste,
         onChanged: enabled
-            ? (value) {
+            ? (value) async {
                 if (value == null) return;
-                bind.sessionToggleOption(
+                await bind.sessionToggleOption(
                     sessionId: sessionId, value: kOptionEnableFileCopyPaste);
               }
             : null,
@@ -1177,9 +1196,9 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         value: value,
         actionId: kShortcutActionToggleDisableClipboard,
         onChanged: enabled
-            ? (value) {
+            ? (value) async {
                 if (value == null) return;
-                bind.sessionToggleOption(sessionId: sessionId, value: option);
+                await bind.sessionToggleOption(sessionId: sessionId, value: option);
               }
             : null,
         child: Text(translate('Disable clipboard'))));
@@ -1191,12 +1210,12 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     v.add(TToggleMenu(
-        value: value,
+        value: enabled && value,
         actionId: kShortcutActionToggleLockAfterSessionEnd,
         onChanged: enabled
-            ? (value) {
+            ? (value) async {
                 if (value == null) return;
-                bind.sessionToggleOption(sessionId: sessionId, value: option);
+                await bind.sessionToggleOption(sessionId: sessionId, value: option);
               }
             : null,
         child: Text(translate('Lock after session end'))));
@@ -1213,7 +1232,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
             'Y';
     v.add(TToggleMenu(
         value: value,
-        onChanged: (value) {
+        onChanged: (value) async {
           if (value == null) return;
           bind.sessionSetDisplaysAsIndividualWindows(
               sessionId: sessionId, value: value ? 'Y' : 'N');
@@ -1228,7 +1247,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         'Y';
     v.add(TToggleMenu(
         value: value,
-        onChanged: (value) {
+        onChanged: (value) async {
           if (value == null) return;
           bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
               sessionId: sessionId, value: value ? 'Y' : 'N');
@@ -1236,23 +1255,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Use all my displays for the remote session'))));
   }
 
-  // 444
-  final codec_format = ffi.qualityMonitorModel.data.codecFormat;
-  if (versionCmp(pi.version, "1.2.4") >= 0 &&
-      (codec_format == "AV1" || codec_format == "VP9")) {
-    final option = 'i444';
-    final value =
-        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    v.add(TToggleMenu(
-        value: value,
-        actionId: kShortcutActionToggleTrueColor,
-        onChanged: (value) async {
-          if (value == null) return;
-          await bind.sessionToggleOption(sessionId: sessionId, value: option);
-          bind.sessionChangePreferCodec(sessionId: sessionId);
-        },
-        child: Text(translate('True color (4:4:4)'))));
-  }
+  if (isDefaultConn) v.add(trueColorMenu(ffi));
 
   final showMobileKeyboardSettings = isDefaultConn &&
       isMobile &&
@@ -1263,14 +1266,15 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   // view mode (mobile only, desktop is in keyboard menu)
-  if (showMobileKeyboardSettings && versionCmp(pi.version, '1.2.0') >= 0) {
+  if (showMobileKeyboardSettings && (versionCmp(pi.version, '1.2.0') >= 0 || pi.platformAdditions.containsKey('rev_display_hz'))) {
     v.add(TToggleMenu(
         value: ffiModel.viewOnly,
         onChanged: (value) async {
           if (value == null) return;
           await bind.sessionToggleOption(
               sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-          ffiModel.setViewOnly(id, value);
+          ffiModel.setViewOnly(id, bind.sessionGetToggleOptionSync(
+              sessionId: sessionId, arg: kOptionToggleViewOnly));
         },
         child: Text(translate('View Mode'))));
   }
@@ -1314,13 +1318,13 @@ List<TToggleMenu> toolbarPrivacyMode(
     return TToggleMenu(
         value: privacyModeState.isNotEmpty,
         onChanged: enabled
-            ? (value) {
+            ? (value) async {
                 if (value == null) return;
                 if (!checkDisplayAllowedForPrivacyMode(targetImplKey, value)) {
                   return;
                 }
                 final option = 'privacy-mode';
-                toggleFunc(sessionId, option);
+                await toggleFunc(sessionId, option);
               }
             : null,
         child: optionHelpLabel('Privacy mode', privacyHelpKey(targetImplKey)));
@@ -1332,8 +1336,8 @@ List<TToggleMenu> toolbarPrivacyMode(
   if (privacyModeImpls == null) {
     return [
       getDefaultMenu((sid, opt) async {
-        bind.sessionToggleOption(sessionId: sid, value: opt);
         togglePrivacyModeTime = DateTime.now();
+        await bind.sessionToggleOption(sessionId: sid, value: opt);
       }, kPrivacyModeImplMag)
     ];
   }
@@ -1345,9 +1349,9 @@ List<TToggleMenu> toolbarPrivacyMode(
     final implKey = (privacyModeImpls[0] as List<dynamic>)[0] as String;
     return [
       getDefaultMenu((sid, opt) async {
-        bind.sessionTogglePrivacyMode(
-            sessionId: sid, implKey: implKey, on: privacyModeState.isEmpty);
         togglePrivacyModeTime = DateTime.now();
+        await bind.sessionTogglePrivacyMode(
+            sessionId: sid, implKey: implKey, on: privacyModeState.isEmpty);
       }, implKey)
     ];
   } else {
@@ -1366,14 +1370,14 @@ List<TToggleMenu> toolbarPrivacyMode(
           child: optionHelpLabel(implName, privacyHelpKey(implKey)),
           value: privacyModeState.value == implKey,
           onChanged: enabled
-              ? (value) {
+              ? (value) async {
                   if (value == null) return;
                   if (value && !hasPrivacyModePermission) return;
                   if (!checkDisplayAllowedForPrivacyMode(implKey, value)) {
                     return;
                   }
                   togglePrivacyModeTime = DateTime.now();
-                  bind.sessionTogglePrivacyMode(
+                  await bind.sessionTogglePrivacyMode(
                       sessionId: sessionId, implKey: implKey, on: value);
                 }
               : null);
@@ -1395,9 +1399,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
     final option = 'allow_swap_key';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    onChanged(bool? value) {
+    onChanged(bool? value) async {
       if (value == null) return;
-      bind.sessionToggleOption(sessionId: sessionId, value: option);
+      await bind.sessionToggleOption(sessionId: sessionId, value: option);
     }
 
     final enabled = !ffi.ffiModel.viewOnly;
@@ -1461,9 +1465,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
     final option = 'swap-left-right-mouse';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    onChanged(bool? value) {
+    onChanged(bool? value) async {
       if (value == null) return;
-      bind.sessionToggleOption(sessionId: sessionId, value: option);
+      await bind.sessionToggleOption(sessionId: sessionId, value: option);
     }
 
     final enabled = !ffi.ffiModel.viewOnly;
@@ -1518,6 +1522,7 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
 }
 
 bool showVirtualDisplayMenu(FFI ffi) {
+  if (ffi.ffiModel.viewOnly || !ffi.ffiModel.keyboard) return false;
   if (ffi.ffiModel.pi.platform != kPeerPlatformWindows) {
     return false;
   }

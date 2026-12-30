@@ -31,6 +31,7 @@ class _MobileCustomScaleControlsState extends CustomScaleControls<MobileCustomSc
       divisions: (CustomScaleControls.maxPercent - CustomScaleControls.minPercent).round(),
       label: '$scaleValue%',
       onChanged: onSliderChanged,
+          onChangeEnd: commitScale,
     );
 
     return Padding(

@@ -1,8 +1,6 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:debounce_throttle/debounce_throttle.dart';
+import 'session_edits.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -19,7 +17,10 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   ValueChanged<int>? get onScaleChanged;
 
   late int _scaleValue;
-  late final Debouncer<int> _debouncerScale;
+  late final FFI _owner;
+  late final SessionID _sid;
+  bool _dirty = false;
+  bool _changed = false;
   // Normalized slider position in [0, 1]. We map it nonlinearly to percent.
   double _scalePos = 0.0;
 
@@ -29,10 +30,12 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   int mapPosToPercent(double p) => _mapPosToPercent(p);
 
   static const int minPercent = kScaleCustomMinPercent;
-  static const int pivotPercent = kScaleCustomPivotPercent; // 100% should be at 1/3 of track
+  static const int pivotPercent =
+      kScaleCustomPivotPercent; // 100% should be at 1/3 of track
   static const int maxPercent = kScaleCustomMaxPercent;
   static const double pivotPos = kScaleCustomPivotPos; // first 1/3 → up to 100%
-  static const double detentEpsilon = kScaleCustomDetentEpsilon; // snap range around pivot (~0.6%)
+  static const double detentEpsilon =
+      kScaleCustomDetentEpsilon; // snap range around pivot (~0.6%)
 
   // Clamp helper for local use
   int _clampScale(int v) => clampCustomScalePercent(v);
@@ -76,17 +79,13 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   void initState() {
     super.initState();
     _scaleValue = 100;
-    _debouncerScale = Debouncer<int>(
-      kDebounceCustomScaleDuration,
-      onChanged: (v) async {
-        await _applyScale(v);
-      },
-      initialValue: _scaleValue,
-    );
+    _owner = ffi;
+    _sid = ffi.sessionId;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        final v = await getSessionCustomScalePercent(ffi.sessionId);
-        if (mounted) {
+        await SessionEdits.settle(_owner);
+        final v = await getSessionCustomScalePercent(_sid);
+        if (mounted && !_changed && _sid == _owner.sessionId) {
           setState(() {
             _scaleValue = v;
             _scalePos = _mapPercentToPos(v);
@@ -99,30 +98,21 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
     });
   }
 
-  Future<void> _applyScale(int v) async {
-    v = clampCustomScalePercent(v);
-    setState(() {
-      _scaleValue = v;
-    });
-    try {
+  void commitScale([double? _]) {
+    if (!_dirty) return;
+    _dirty = false;
+    final v = clampCustomScalePercent(_scaleValue);
+    SessionEdits.run(_owner, () async {
+      if (_owner.closed || _sid != _owner.sessionId) return;
       await bind.sessionSetFlutterOption(
-          sessionId: ffi.sessionId,
-          k: kCustomScalePercentKey,
-          v: v.toString());
-      final curStyle = await bind.sessionGetViewStyle(sessionId: ffi.sessionId);
-      if (curStyle != kRemoteViewStyleCustom) {
-        await bind.sessionSetViewStyle(
-            sessionId: ffi.sessionId, value: kRemoteViewStyleCustom);
+          sessionId: _sid, k: kCustomScalePercentKey, v: '$v');
+      if (_sid == _owner.sessionId &&
+          await bind.sessionGetViewStyle(sessionId: _sid) ==
+              kRemoteViewStyleCustom) {
+        await _owner.canvasModel.updateViewStyle();
+        if (mounted && isMobile) HapticFeedback.selectionClick();
       }
-      await ffi.canvasModel.updateViewStyle();
-      if (isMobile) {
-        HapticFeedback.selectionClick();
-      }
-      onScaleChanged?.call(v);
-    } catch (e, st) {
-      debugPrint('[CustomScale] Apply failed: $e');
-      debugPrintStack(stackTrace: st);
-    }
+    }).catchError((Object e) => debugPrint('Scale update failed: $e'));
   }
 
   void nudgeScale(int delta) {
@@ -132,12 +122,13 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
       _scalePos = _mapPercentToPos(next);
     });
     onScaleChanged?.call(next);
-    _debouncerScale.value = next;
+    _changed = _dirty = true;
+    commitScale();
   }
 
   @override
   void dispose() {
-    _debouncerScale.cancel();
+    commitScale();
     super.dispose();
   }
 
@@ -150,7 +141,7 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
         _scaleValue = next;
       });
       onScaleChanged?.call(next);
-      _debouncerScale.value = next;
+      _changed = _dirty = true;
     }
   }
 }

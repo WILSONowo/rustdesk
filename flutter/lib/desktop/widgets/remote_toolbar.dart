@@ -2054,13 +2054,13 @@ class _DisplayMenuState extends State<_DisplayMenu> {
           final v = data as List<TToggleMenu>;
           if (v.isEmpty) return Offstage();
           return Column(
-              children: v
-                  .map((e) => CkbMenuButton(
-                      value: e.value,
-                      onChanged: e.onChanged,
-                      child: e.child,
-                      ffi: ffi))
-                  .toList());
+              children: v.map((e) {
+                Widget tile(TToggleMenu item) => CkbMenuButton(value: item.value,
+                    onChanged: item.onChanged, child: item.child, ffi: ffi);
+                if (!e.isTrueColor) return tile(e);
+                return ListenableBuilder(listenable: ffi.qualityMonitorModel,
+                    builder: (_, __) => tile(trueColorMenu(ffi)));
+              }).toList());
         });
   }
 }
@@ -2117,6 +2117,7 @@ class _CustomScaleMenuControlsState
               (CustomScaleControls.maxPercent - CustomScaleControls.minPercent)
                   .round(),
           onChanged: onSliderChanged,
+          onChangeEnd: commitScale,
         ),
       ),
     );
@@ -2324,12 +2325,9 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
     }
     final lastGroupValue =
         stateGlobal.getLastResolutionGroupValue(widget.id, pi.currentDisplay);
-    if (lastGroupValue == _kCustomResolutionValue) {
-      _groupValue = _kCustomResolutionValue;
-    } else {
-      _groupValue =
-          '${(rect?.width ?? 0).toInt()}x${(rect?.height ?? 0).toInt()}';
-    }
+    final actual = '${(rect?.width ?? 0).toInt()}x${(rect?.height ?? 0).toInt()}';
+    _groupValue = ffiModel.isVirtualDisplayResolution &&
+        lastGroupValue == 'custom:$actual' ? _kCustomResolutionValue : actual;
   }
 
   _menuDivider(
@@ -2386,9 +2384,7 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
     if (pi.currentDisplay == kAllDisplayValue) {
       return;
     }
-    stateGlobal.setLastResolutionGroupValue(
-        widget.id, pi.currentDisplay, value);
-    if (value == null) return;
+    if (value == null || ffiModel.viewOnly || !ffiModel.keyboard) return;
 
     int? w;
     int? h;
@@ -2403,15 +2399,22 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
       }
     }
 
-    if (w != null && h != null) {
-      if (w != rect?.width.toInt() || h != rect?.height.toInt()) {
-        await _changeResolution(w, h);
-      }
-    }
+    if (w == null || h == null || w <= 0 || h <= 0) return;
+    await _changeResolution(w, h, custom: value == _kCustomResolutionValue);
   }
 
-  _changeResolution(int w, int h) async {
-    if (pi.currentDisplay == kAllDisplayValue) {
+  _changeResolution(int w, int h, {bool custom = false}) async {
+    if (pi.currentDisplay == kAllDisplayValue || !ffiModel.keyboard || ffiModel.viewOnly ||
+        w < 1 || h < 1 || (custom && !ffiModel.isVirtualDisplayResolution)) return;
+    final display = pi.currentDisplay;
+    final id = widget.id;
+    final owner = ffi;
+    final sid = owner.sessionId;
+    final adjustor = widget.screenAdjustor;
+    final model = ffiModel;
+    final marker = custom ? 'custom:${w}x$h' : null;
+    if (w == rect?.width.toInt() && h == rect?.height.toInt()) {
+      stateGlobal.setLastResolutionGroupValue(id, display, marker);
       return;
     }
     await bind.sessionChangeResolution(
@@ -2421,22 +2424,14 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
       height: h,
     );
     Future.delayed(Duration(seconds: 3), () async {
-      final rect = ffiModel.rect;
-      if (rect == null) {
-        return;
-      }
-      if (w == rect.width.toInt() && h == rect.height.toInt()) {
-        if (!await widget.screenAdjustor.isWindowCanBeAdjusted()) {
-          return;
-        }
-        if (widget.screenAdjustor.isFullscreen) {
-          return;
-        }
-        if ((await widget.screenAdjustor.isWindowMaximized()) == false) {
-          // This delayed callback can outlive the menu State, so its context
-          // is unsafe.
-          widget.screenAdjustor.doAdjustWindow();
-        }
+      if (owner.closed || owner.sessionId != sid || model.pi.currentDisplay != display) return;
+      final current = model.pi.tryGetDisplayIfNotAllDisplay(display: display);
+      if (current == null || current.width != w || current.height != h) return;
+      stateGlobal.setLastResolutionGroupValue(id, display, marker);
+      if (await adjustor.isWindowCanBeAdjusted() && !adjustor.isFullscreen &&
+          await adjustor.isWindowMaximized() == false && !owner.closed &&
+          owner.sessionId == sid && model.pi.currentDisplay == display) {
+        adjustor.doAdjustWindow();
       }
     });
   }

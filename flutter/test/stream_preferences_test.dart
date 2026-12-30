@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/widgets/session_edits.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -128,5 +129,45 @@ void main() {
     await StreamPreference.settle(session);
     expect(fps, 75);
     expect(p.value, 75);
+  });
+
+  test('closing slider keeps last drag and preserves a later preset', () async {
+    final draft = SliderDraft();
+    draft.change(25);
+    draft.change(80);
+    final last = draft.take();
+    expect(last, 80);
+    expect(draft.take(), isNull);
+    final owner = Object(), other = Object();
+    final events = <String>[];
+    final gate = Completer<void>();
+    SessionEdits.run(owner, () async {
+      await gate.future;
+      events.add('custom $last');
+    });
+    SessionEdits.run(owner, () async {
+      events.add('balanced');
+    });
+    await SessionEdits.run(other, () async {
+      events.add('other');
+    });
+    expect(events, ['other']);
+    gate.complete();
+    await SessionEdits.settle(owner);
+    expect(events, ['other', 'custom 80.0', 'balanced']);
+    await expectLater(
+        SessionEdits.run(owner, () async => throw StateError('write')),
+        throwsStateError);
+    await SessionEdits.run(owner, () async {
+      events.add('next');
+    });
+    expect(events.last, 'next');
+  });
+  test('true color follows the active codec', () {
+    for (final name in [null, '', 'H264', 'H265', 'VP8']) {
+      expect(supportsTrueColor(name), isFalse);
+    }
+    expect(supportsTrueColor('VP9'), isTrue);
+    expect(supportsTrueColor('av1'), isTrue);
   });
 }

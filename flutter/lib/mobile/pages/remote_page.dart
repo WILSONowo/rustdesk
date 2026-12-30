@@ -1436,164 +1436,63 @@ void showOptions(
     displays.add(const Divider(color: MyTheme.border));
   }
 
-  List<TRadioMenu<String>> viewStyleRadios =
-      await toolbarViewStyle(context, id, gFFI);
   await StreamPreference.settle(gFFI);
-  List<TRadioMenu<String>> imageQualityRadios =
-      await toolbarImageQuality(context, id, gFFI);
+  final view = sessionRadios(gFFI, await toolbarViewStyle(context, id, gFFI),
+      customScale: MobileCustomScaleControls(ffi: gFFI));
+  final quality = qualityChoices(gFFI, id, await toolbarImageQuality(context, id, gFFI));
+  final codecs = sessionRadios(gFFI, await toolbarCodec(context, id, gFFI));
   int initialFps = 0;
-  final frameRates = await toolbarFrameRates(id, gFFI,
-      onLoaded: (value) => initialFps = value);
-  List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
-  List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
-  List<TToggleMenu> displayToggles =
-      await toolbarDisplayToggle(context, id, gFFI);
-  if (isMobile) {
-    displayToggles.insert(
-        0,
-        TToggleMenu(
-            child: Text(translate('Lock canvas')),
-            value: gFFI.canvasModel.locked,
-            onChanged: (value) => gFFI.canvasModel.setLocked(value == true)));
-  }
-
-  List<TToggleMenu> privacyModeList = [];
-  if ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
-      privacyModeState.isNotEmpty) {
-    privacyModeList = toolbarPrivacyMode(privacyModeState, context, id, gFFI);
-    if (privacyModeList.length == 1) {
-      displayToggles.add(privacyModeList[0]);
-    }
-  }
-
-  final qualityRows = qualityChoices(gFFI, id, imageQualityRadios);
-  final fpsRows = frameChoices(gFFI, initialFps, frameRates);
+  final rates = await toolbarFrameRates(id, gFFI, onLoaded: (v) => initialFps = v);
+  final fps = frameChoices(gFFI, initialFps, rates);
+  final radios = <Widget>[
+    ...view, const Divider(color: MyTheme.border),
+    ...quality, const Divider(color: MyTheme.border),
+    if (fps.isNotEmpty) ...[Text(translate('FPS')), ...fps, const Divider(color: MyTheme.border)],
+    ...codecs, if (codecs.isNotEmpty) const Divider(color: MyTheme.border),
+  ];
+  final toggles = <Widget>[StreamToggles(gFFI, id, desktopStream: true)];
+  if (gFFI.closed || !context.mounted) return;
   dialogManager.show((setState, close, context) {
-    var viewStyle =
-        (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
-    var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
-    final radios = [
-      for (var e in viewStyleRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            viewStyle.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) viewStyle.value = v;
-                  }
-                : null)),
-      // Show custom scale controls when custom view style is selected
-      Obx(() => viewStyle.value == kRemoteViewStyleCustom
-          ? MobileCustomScaleControls(ffi: gFFI)
-          : const SizedBox.shrink()),
-      const Divider(color: MyTheme.border),
-      ...qualityRows,
-      const Divider(color: MyTheme.border),
-      if (fpsRows.isNotEmpty) Text(translate('FPS')),
-      ...fpsRows,
-      if (fpsRows.isNotEmpty) const Divider(color: MyTheme.border),
-      for (var e in codecRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            codec.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) codec.value = v;
-                  }
-                : null)),
-      if (codecRadios.isNotEmpty) const Divider(color: MyTheme.border),
-    ];
-    final rxCursorToggleValues = cursorToggles.map((e) => e.value.obs).toList();
-    final cursorTogglesList = cursorToggles
-        .asMap()
-        .entries
-        .map((e) => Obx(() => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            value: rxCursorToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxCursorToggleValues[e.key].value = v;
-                  }
-                : null,
-            title: e.value.child)))
-        .toList();
+    Widget displayActions(BuildContext context, Widget? _) {
+      var popupDialogMenus = List<Widget>.empty(growable: true);
+      final resolution = getResolutionMenu(gFFI, id);
+      if (resolution != null) {
+        popupDialogMenus.add(ListTile(
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: resolution.child,
+          onTap: () {
+            close();
+            resolution.onPressed?.call();
+          },
+        ));
+      }
+      final virtualDisplayMenu = getVirtualDisplayMenu(gFFI, id);
+      if (virtualDisplayMenu != null) {
+        popupDialogMenus.add(ListTile(
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: virtualDisplayMenu.child,
+          onTap: () {
+            close();
+            virtualDisplayMenu.onPressed?.call();
+          },
+        ));
+      }
+      if (popupDialogMenus.isNotEmpty) {
+        popupDialogMenus.add(const Divider(color: MyTheme.border));
+      }
 
-    final rxToggleValues = displayToggles.map((e) => e.value.obs).toList();
-    final displayTogglesList = displayToggles
-        .asMap()
-        .entries
-        .map((e) => Obx(() => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            value: rxToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxToggleValues[e.key].value = v;
-                  }
-                : null,
-            title: e.value.child)))
-        .toList();
-    final toggles = [
-      ...cursorTogglesList,
-      if (cursorToggles.isNotEmpty) const Divider(color: MyTheme.border),
-      ...displayTogglesList,
-    ];
-
-    Widget privacyModeWidget = Offstage();
-    if (privacyModeList.length > 1) {
-      privacyModeWidget = ListTile(
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        title: Text(translate('Privacy mode')),
-        onTap: () => setPrivacyModeDialog(
-            dialogManager, privacyModeList, privacyModeState),
-      );
+      return Column(mainAxisSize: MainAxisSize.min, children: popupDialogMenus);
     }
-
-    var popupDialogMenus = List<Widget>.empty(growable: true);
-    final resolution = getResolutionMenu(gFFI, id);
-    if (resolution != null) {
-      popupDialogMenus.add(ListTile(
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        title: resolution.child,
-        onTap: () {
-          close();
-          resolution.onPressed?.call();
-        },
-      ));
-    }
-    final virtualDisplayMenu = getVirtualDisplayMenu(gFFI, id);
-    if (virtualDisplayMenu != null) {
-      popupDialogMenus.add(ListTile(
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        title: virtualDisplayMenu.child,
-        onTap: () {
-          close();
-          virtualDisplayMenu.onPressed?.call();
-        },
-      ));
-    }
-    if (popupDialogMenus.isNotEmpty) {
-      popupDialogMenus.add(const Divider(color: MyTheme.border));
-    }
-
     return CustomAlertDialog(
       content: Column(
           mainAxisSize: MainAxisSize.min,
           children: displays +
               radios +
-              popupDialogMenus +
+              [ListenableBuilder(listenable: gFFI.ffiModel, builder: displayActions)] +
               toggles +
-              [privacyModeWidget]),
+              [PrivacyControls(gFFI, id, privacyModeState)]),
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();
@@ -1608,13 +1507,13 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
     child: Text(translate("Virtual display")),
     onPressed: () {
       ffi.dialogManager.show((setState, close, context) {
-        final children = getVirtualDisplayMenuChildren(ffi, id, close);
         return CustomAlertDialog(
           title: Text(translate('Virtual display')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
+          content: ListenableBuilder(listenable: ffi.ffiModel,
+            builder: (_, __) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: getVirtualDisplayMenuChildren(ffi, id, close),
+            )),
         );
       }, clickMaskDismiss: true, backDismiss: true).then((value) {
         _disableAndroidSoftKeyboard();
@@ -1630,13 +1529,14 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
 
   final visible =
-      ffiModel.keyboard && (resolutions.length > 1) && display != null;
+      !ffiModel.viewOnly && ffiModel.keyboard && (resolutions.length > 1) && display != null;
   if (!visible) return null;
 
   return TTextMenu(
     child: Text(translate("Resolution")),
     onPressed: () {
       ffi.dialogManager.show((setState, close, context) {
+        final selected = pi.currentDisplay;
         final children = resolutions
             .map((e) => getRadio<String>(
                   Text('${e.width}x${e.height}'),
@@ -1644,6 +1544,8 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                   '${display.width}x${display.height}',
                   (value) {
                     close();
+                    if (selected != pi.currentDisplay || !ffiModel.keyboard ||
+                        ffiModel.viewOnly || ffi.closed) return;
                     bind.sessionChangeResolution(
                       sessionId: ffi.sessionId,
                       display: pi.currentDisplay,

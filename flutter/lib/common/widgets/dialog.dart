@@ -1,3 +1,4 @@
+import 'session_edits.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -1837,9 +1838,19 @@ void showConfirmSwitchSidesDialog(
   });
 }
 
-Future<void> selectFrameRate(FFI ffi, int fps) async {
+Future<void> selectFrameRate(FFI ffi, int fps) {
+  final sid = ffi.sessionId;
+  return SessionEdits.run(ffi, () async {
+    if (sid != ffi.sessionId) return;
+    await bind.sessionSetCustomFps(sessionId: sid, fps: fps);
+    if (sid != ffi.sessionId || await bind.sessionGetOption(
+        sessionId: sid, arg: 'rev-fps-limit') != '$fps') return;
+    await _showFrameLimit(ffi, fps);
+  });
+}
+
+Future<void> _showFrameLimit(FFI ffi, int fps) async {
   final model = ffi.ffiModel;
-  await bind.sessionSetCustomFps(sessionId: ffi.sessionId, fps: fps);
   final hz = await model.updateDisplayRate();
   if (fps <= 60) return;
 
@@ -1902,8 +1913,8 @@ Future<int?> chooseFrameRate(FFI ffi, int current) {
 customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
   double initQuality = kDefaultQuality;
   double initFps = kDefaultFps;
-  bool qualitySet = false;
-  bool fpsSet = false;
+  final qualityDraft = SliderDraft();
+  final fpsDraft = SliderDraft();
 
   bool? direct;
   try {
@@ -1916,27 +1927,20 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
       (await bind.mainIsUsingPublicServer() && direct != true) ||
           versionCmp(ffi.ffiModel.pi.version, '1.2.2') < 0;
 
-  setCustomValues({double? quality, double? fps}) async {
-    debugPrint("setCustomValues quality:$quality, fps:$fps");
-    if (quality != null) {
-      qualitySet = true;
-      await bind.sessionSetCustomImageQuality(
-          sessionId: sessionId, value: quality.toInt());
-    }
-    if (fps != null) {
-      fpsSet = true;
-      await bind.sessionSetCustomFps(sessionId: sessionId, fps: fps.toInt());
-    }
-    if (!qualitySet) {
-      qualitySet = true;
-      await bind.sessionSetCustomImageQuality(
-          sessionId: sessionId, value: initQuality.toInt());
-    }
-    if (!hideFps && !fpsSet) {
-      fpsSet = true;
-      await bind.sessionSetCustomFps(
-          sessionId: sessionId, fps: initFps.toInt());
-    }
+  Future<void> flush() {
+    final q = qualityDraft.take();
+    final rate = fpsDraft.take();
+    if (q == null && rate == null) return SessionEdits.settle(ffi);
+    return SessionEdits.run(ffi, () async {
+      if (ffi.sessionId != sessionId ||
+          await bind.sessionGetImageQuality(sessionId: sessionId) != 'custom') return;
+      if (q != null) {
+        await bind.sessionSetCustomImageQuality(sessionId: sessionId, value: q.round());
+      }
+      if (!hideFps && rate != null && ffi.sessionId == sessionId) {
+        await bind.sessionSetCustomFps(sessionId: sessionId, fps: rate.round());
+      }
+    });
   }
 
   // quality
@@ -1958,11 +1962,19 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     initFps = kDefaultFps;
   }
 
+  if (ffi.sessionId != sessionId) return;
+  // Selecting custom must apply the stored bitrate even without dragging.
+  qualityDraft.change(initQuality);
+  await flush();
+  if (ffi.sessionId != sessionId ||
+      await bind.sessionGetImageQuality(sessionId: sessionId) != 'custom') return;
   final content = customImageQualityWidget(
       initQuality: initQuality,
       initFps: initFps,
-      setQuality: (v) => setCustomValues(quality: v),
-      setFps: (v) => setCustomValues(fps: v),
+      draftQuality: qualityDraft.change,
+      draftFps: fpsDraft.change,
+      setQuality: (v) { qualityDraft.change(v); return flush(); },
+      setFps: (v) { fpsDraft.change(v); return flush(); },
       showFps: !hideFps,
       showMoreQuality: !hideMoreQuality);
   await ffi.dialogManager.show<void>((setState, close, context) => CustomAlertDialog(
@@ -1970,12 +1982,12 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     content: content,
     actions: [
       dialogButton('Close', onPressed: () async {
-        await setCustomValues();
+        await flush();
         close();
       }),
     ],
     onCancel: close,
-  ));
+  )).whenComplete(flush);
 }
 
 int? _validateTrackpadSpeed(String text) {

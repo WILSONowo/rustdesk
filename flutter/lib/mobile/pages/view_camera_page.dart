@@ -639,69 +639,18 @@ void showOptions(
     displays.add(const Divider(color: MyTheme.border));
   }
 
-  List<TRadioMenu<String>> viewStyleRadios =
-      await toolbarViewStyle(context, id, gFFI);
   await StreamPreference.settle(gFFI);
-  List<TRadioMenu<String>> imageQualityRadios =
-      await toolbarImageQuality(context, id, gFFI);
-  List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
-  List<TToggleMenu> displayToggles =
-      await toolbarDisplayToggle(context, id, gFFI);
-
-  final qualityRows = qualityChoices(gFFI, id, imageQualityRadios);
+  final view = sessionRadios(gFFI, await toolbarViewStyle(context, id, gFFI));
+  final quality = qualityChoices(gFFI, id, await toolbarImageQuality(context, id, gFFI));
+  final codecs = sessionRadios(gFFI, await toolbarCodec(context, id, gFFI));
+  final radios = <Widget>[
+    ...view, const Divider(color: MyTheme.border),
+    ...quality, const Divider(color: MyTheme.border),
+    ...codecs, if (codecs.isNotEmpty) const Divider(color: MyTheme.border),
+  ];
+  final toggles = <Widget>[StreamToggles(gFFI, id, desktopStream: false)];
+  if (gFFI.closed || !context.mounted) return;
   dialogManager.show((setState, close, context) {
-    var viewStyle =
-        (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
-    var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
-    final radios = [
-      for (var e in viewStyleRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            viewStyle.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) viewStyle.value = v;
-                  }
-                : null)),
-      const Divider(color: MyTheme.border),
-      ...qualityRows,
-      const Divider(color: MyTheme.border),
-      for (var e in codecRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            codec.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) codec.value = v;
-                  }
-                : null)),
-      if (codecRadios.isNotEmpty) const Divider(color: MyTheme.border),
-    ];
-
-    final rxToggleValues = displayToggles.map((e) => e.value.obs).toList();
-    final displayTogglesList = displayToggles
-        .asMap()
-        .entries
-        .map((e) => Obx(() => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            value: rxToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxToggleValues[e.key].value = v;
-                  }
-                : null,
-            title: e.value.child)))
-        .toList();
-    final toggles = [
-      ...displayTogglesList,
-    ];
-
     var popupDialogMenus = List<Widget>.empty(growable: true);
     if (popupDialogMenus.isNotEmpty) {
       popupDialogMenus.add(const Divider(color: MyTheme.border));

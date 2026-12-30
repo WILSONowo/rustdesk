@@ -233,6 +233,7 @@ class FfiModel with ChangeNotifier {
     // If keyboard permission was revoked while relative mouse mode is active,
     // forcefully disable relative mouse mode to prevent the user from being trapped.
     final hasKeyboardPerm = _permissions['keyboard'] != false;
+    if (!hasKeyboardPerm || _permissions['privacy_mode'] == false) finishPrivacyRequest();
     if (hadKeyboardPerm && !hasKeyboardPerm) {
       final inputModel = parent.target?.inputModel;
       if (inputModel != null && inputModel.relativeMouseMode.value) {
@@ -248,6 +249,8 @@ class FfiModel with ChangeNotifier {
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
+    finishPrivacyRequest();
+    privacyRevision++;
     _pi = PeerInfo();
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
@@ -1854,9 +1857,21 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  final privacyPending = false.obs;
+  int privacyRequest = 0;
+  Completer<void> privacyDone = Completer<void>();
+  void finishPrivacyRequest() {
+    if (!privacyPending.value) return;
+    privacyPending.value = false;
+    privacyDone.complete();
+    privacyDone = Completer<void>();
+  }
+
+  int privacyRevision = 0;
+  int privacyReply = 0;
   updatePrivacyMode(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
-    notifyListeners();
+    final revision = ++privacyRevision;
     try {
       final isOn = bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: 'privacy-mode');
@@ -1865,18 +1880,26 @@ class FfiModel with ChangeNotifier {
             sessionId: sessionId, arg: 'privacy-mode-impl-key');
         // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
         final initDefaultPrivacyMode = 'privacy_mode_impl_mag';
+        if (revision != privacyRevision || parent.target?.sessionId != sessionId) return;
         PrivacyModeState.find(peerId).value =
-            privacyModeImpl ?? initDefaultPrivacyMode;
+            privacyModeImpl == null || privacyModeImpl.isEmpty ? initDefaultPrivacyMode : privacyModeImpl;
       } else {
         PrivacyModeState.find(peerId).value = '';
       }
-    } catch (e) {
-      //
+    } catch (_) {
+      // Keep the last confirmed state.
+    } finally {
+      if (revision == privacyRevision && parent.target?.closed == false &&
+          parent.target?.sessionId == sessionId) {
+        privacyReply = revision;
+        finishPrivacyRequest();
+        notifyListeners();
+      }
     }
   }
 
   void setViewOnly(String id, bool value) {
-    if (versionCmp(_pi.version, '1.2.0') < 0) return;
+    if (versionCmp(_pi.version, '1.2.0') < 0 && !_pi.platformAdditions.containsKey('rev_display_hz')) return;
     // tmp fix for https://github.com/rustdesk/rustdesk/pull/3706#issuecomment-1481242389
     // because below rx not used in mobile version, so not initialized, below code will cause crash
     // current our flutter code quality is fucking shit now. !!!!!!!!!!!!!!!!
@@ -1892,6 +1915,7 @@ class FfiModel with ChangeNotifier {
     }
     if (_viewOnly != value) {
       _viewOnly = value;
+      if (value) finishPrivacyRequest();
       notifyListeners();
     }
   }

@@ -12,6 +12,8 @@ customImageQualityWidget(
     required Function(double)? setQuality,
     required Function(double)? setFps,
     required bool showFps,
+    void Function(double)? draftQuality,
+    void Function(double)? draftFps,
     required bool showMoreQuality}) {
   if (initQuality < kMinQuality ||
       initQuality > (showMoreQuality ? kMaxMoreQuality : kMaxQuality)) {
@@ -24,24 +26,13 @@ customImageQualityWidget(
   final fpsValue = initFps.obs;
 
   final RxBool moreQualityChecked = RxBool(qualityValue.value > kMaxQuality);
-  final debouncerQuality = Debouncer<double>(
-    Duration(milliseconds: 1000),
-    onChanged: setQuality,
-    initialValue: qualityValue.value,
-  );
-  final debouncerFps = Debouncer<double>(
-    Duration(milliseconds: 1000),
-    onChanged: setFps,
-    initialValue: fpsValue.value,
-  );
-
   onMoreChanged(bool? value) {
     if (value == null) return;
     moreQualityChecked.value = value;
     if (!value && qualityValue.value > 100) {
       qualityValue.value = 100;
     }
-    debouncerQuality.value = qualityValue.value;
+    setQuality?.call(qualityValue.value);
   }
 
   return Column(
@@ -61,8 +52,9 @@ customImageQualityWidget(
                       ? null
                       : (double value) async {
                           qualityValue.value = value;
-                          debouncerQuality.value = value;
+                          draftQuality?.call(value);
                         },
+                  onChangeEnd: setQuality,
                 ),
               ),
               Expanded(
@@ -125,8 +117,9 @@ customImageQualityWidget(
                         ? null
                         : (double value) async {
                             fpsValue.value = value;
-                            debouncerFps.value = value;
+                            draftFps?.call(value);
                           },
+                    onChangeEnd: setFps,
                   ),
                 ),
                 Expanded(
