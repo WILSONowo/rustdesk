@@ -34,7 +34,7 @@ use std::{
     ops::{Deref, DerefMut},
     str::FromStr,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, RwLock,
     },
     time::SystemTime,
@@ -76,6 +76,7 @@ pub struct Session<T: InvokeUiSession> {
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
+    pub(crate) input_ready: Arc<AtomicBool>,
     pub last_audit_note: Arc<Mutex<String>>,
     pub audit_guid: Arc<Mutex<String>>,
     // Every cursor shape as the peer sent it, compressed, by the id the UI knows it by. The
@@ -110,18 +111,16 @@ pub struct ConnectionRoundState {
     round: u32,
     state: ConnectionState,
     recovery: Option<(u32, Instant, Vec<u8>, std::net::IpAddr)>,
-    last_recovery: Option<Instant>,
     closed: bool,
 }
 
 impl ConnectionRoundState {
     pub(crate) fn arm_recovery(&mut self, round: u32, key: &[u8], local: std::net::IpAddr) -> bool {
         if self.closed || self.round != round || !self.is_connected() || key.is_empty()
-            || self.last_recovery.is_some_and(|t| t.elapsed() < TokioDuration::from_secs(30)) {
+            || self.recovery.is_some() {
             return false;
         }
         let now = Instant::now();
-        self.last_recovery = Some(now);
         self.recovery = Some((round.wrapping_add(1), now, key.to_vec(), local));
         true
     }
@@ -173,7 +172,6 @@ impl Default for ConnectionRoundState {
             round: 0,
             state: ConnectionState::Connecting,
             recovery: None,
-            last_recovery: None,
             closed: false,
         }
     }
@@ -1355,6 +1353,7 @@ impl<T: InvokeUiSession> Session<T> {
                 ConnectionState::Disconnected => {}
             }
         }
+        self.input_ready.store(false, Ordering::Release);
         let round = connection_round_state_lock.new_round();
         drop(connection_round_state_lock);
 
@@ -1827,7 +1826,15 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn send(&self, data: Data) {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
+        let channel = self.sender.read().unwrap();
+        if let Data::Message(msg) = &data {
+            if matches!(&msg.union, Some(message::Union::MouseEvent(_)
+                | message::Union::KeyEvent(_) | message::Union::PointerDeviceEvent(_)))
+                && !self.input_ready.load(Ordering::Acquire) {
+                return;
+            }
+        }
+        if let Some(sender) = channel.as_ref() {
             sender.send(data).ok();
         }
     }
@@ -2166,8 +2173,8 @@ fn mp72_recovery_is_one_shot_and_cannot_outlive_close() {
     assert_eq!(s.take_recovery(next).unwrap().1, vec![1]);
     assert!(s.take_recovery(next).is_none());
     s.set_connected();
-    assert!(!s.arm_recovery(next, &[1], local));
-    s.last_recovery = None;
+    // A second independent outage after reauthorization gets its own window.
+    assert!(s.arm_recovery(next, &[1], local));
     s.closed = true;
     assert!(!s.arm_recovery(next, &[1], local));
     assert!(!s.current(next));

@@ -14,9 +14,11 @@ use crate::{
 fn retry_network_error(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
     !["deny", "denied", "refused by", "password", "permission", "restricted", "not allowed",
-      "key mismatch", "handshake", "manual", "closed by", "reject", "unauthorized"].iter().any(|s| e.contains(s))
+      "mismatch", "signature", "identity", "handshake", "manual", "closed by", "reject", "unauthorized"].iter().any(|s| e.contains(s))
         && ["offline", "timeout", "timed out", "deadline", "unreachable", "network",
-            "reset", "failed to connect", "os error 10054", "os error 104"].iter().any(|s| e.contains(s))
+            "reset", "failed to connect", "connection refused", "connection aborted",
+            "broken pipe", "os error 10054", "os error 104", "os error 10061", "os error 111",
+            "os error 10051", "os error 10065", "os error 101", "os error 113"].iter().any(|s| e.contains(s))
 }
 
 #[test]
@@ -190,6 +192,7 @@ impl<T: InvokeUiSession> Remote<T> {
             || !self.handler.connection_round_state.lock().unwrap().arm_recovery(round, key, local) {
             return false;
         }
+        self.handler.input_ready.store(false, Ordering::Release);
         crate::diagnostics::media_mark(0, 0, "reconnect");
         self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
         true
@@ -240,16 +243,18 @@ impl<T: InvokeUiSession> Remote<T> {
         let result = if let Some((since, expected, local)) = &recovery {
             // Only retry establishment. Authentication, acceptance and permissions
             // run exactly once on a fresh channel. No queued input crosses the gap.
-            let until = *since + Duration::from_secs(24);
+            let until = *since + Duration::from_secs(30);
             let operation = async {
-                for delay in [500, 1400, 3000, 5000] {
-                    let end = Instant::now() + Duration::from_millis(delay);
+                let mut missing = false;
+                for delay in [500, 1400, 3000, 4000, 4000, 4000, 4000, 4000, 4000] {
+                    let end = (Instant::now() + Duration::from_millis(delay))
+                        .min(until - Duration::from_secs(1));
                     // No traffic. Wake early if the old local interface comes back.
-                    let mut missing = false;
                     while Instant::now() < end {
                         if !local.is_unspecified() && !local.is_loopback() {
                             let up = std::net::UdpSocket::bind((*local, 0)).is_ok();
                             if missing && up {
+                                missing = false;
                                 crate::diagnostics::recovery(*since, "changed");
                                 break;
                             }
@@ -261,12 +266,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         return Err(hbb_common::anyhow::anyhow!("Cancelled"));
                     }
                     crate::diagnostics::recovery(*since, "dial");
-                    match start().await {
-                        Ok(value) if value.0.0.is_secured() && value.0.2.as_ref() == Some(expected) => return Ok(value),
-                        Ok(_) => return Err(hbb_common::anyhow::anyhow!("Peer identity changed")),
-                        Err(error) if delay < 5000 && retry_network_error(&error.to_string()) => continue,
-                        Err(error) => return Err(error),
+                    // Cancel a stalled dial by dropping the whole transport. Never
+                    // resume a partial write, forward input or reuse peer approval.
+                    match time::timeout(Duration::from_secs(9), start()).await {
+                        Ok(Ok(value)) if value.0.0.is_secured() && value.0.2.as_ref() == Some(expected) => return Ok(value),
+                        Ok(Ok(_)) => return Err(hbb_common::anyhow::anyhow!("Direct device identity mismatch")),
+                        Ok(Err(error)) if !retry_network_error(&error.to_string()) => return Err(error),
+                        _ => {}
                     }
+                    if Instant::now() >= until - Duration::from_secs(1) { break; }
                 }
                 Err(hbb_common::anyhow::anyhow!("Connection failed"))
             };
@@ -349,8 +357,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_disconnected(round);
                     return;
                 }
-                let tcp_primary = direct && stream_type == "TCP"
-                    && !crate::common::is_direct_ip_access(&self.handler.get_id());
+                let tcp_primary = direct && stream_type == "TCP" && !manual;
                 let mut media = crate::multipath::Route::viewer(
                     conn_type == ConnType::DEFAULT_CONN && is_secured && pk.is_some()
                         && ((!direct && stream_type == "Relay") || tcp_primary) && !self.handler.is_force_relay(),
@@ -359,7 +366,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if tcp_primary { media.on_tcp(); }
                 let local = peer.local_addr().ip();
                 let recovery_key = (conn_type == ConnType::DEFAULT_CONN && is_secured &&
-                    (tcp_primary || stream_type == "Relay") && !crate::common::is_direct_ip_access(&id))
+                    ((direct && stream_type == "TCP") || stream_type == "Relay"))
                     .then(|| pk.clone()).flatten();
                 if recovery_key.is_some() && matches!(&peer, Stream::Tcp(_)) { peer.set_send_timeout(5000); }
                 let mut media_label = media.label();
@@ -441,6 +448,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Err(err) => {
                                         crate::diagnostics::issue(&err.to_string());
                                         let reset = matches!(err.kind(), std::io::ErrorKind::ConnectionReset |
+                                            std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable |
+                                            std::io::ErrorKind::NetworkDown |
                                             std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::TimedOut |
                                             std::io::ErrorKind::BrokenPipe);
                                         crate::diagnostics::ended(if reset { "read_reset" } else { "read_error" });
@@ -2071,7 +2080,13 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.load_last_jobs();
                         }
 
+                        if !self.is_connected && self.handler.is_default()
+                            && self.handler.reconnect_count.load(Ordering::Relaxed) > 0
+                        {
+                            allow_err!(peer.send(&client::LoginConfigHandler::refresh()).await);
+                        }
                         self.is_connected = true;
+                        self.handler.input_ready.store(true, Ordering::Release);
                     }
                     _ => {}
                 },
