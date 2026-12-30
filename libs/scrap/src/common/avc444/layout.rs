@@ -23,21 +23,26 @@ impl Size {
         main.resize(n * 3 / 2, 0);
         aux.resize(n * 3 / 2, 0);
         main[..n].copy_from_slice(&src[..n]);
-        for y in (0..h).step_by(2) {
-            for x in (0..w).step_by(2) {
-                let i = y * w + x;
-                for p in 0..2 {
-                    let j = (1 + p) * n + i;
-                    let a = src[j] as u16;
-                    let b = src[j + 1];
-                    let c = src[j + w];
-                    let d = src[j + w + 1];
-                    main[n + y / 2 * w + x + p] =
-                        ((a + b as u16 + c as u16 + d as u16 + 2) / 4) as u8;
-                    let odd = y * w + p * w / 2 + x / 2;
-                    aux[odd] = b;
-                    aux[odd + w] = d;
-                    aux[n + y / 2 * w + p * w / 2 + x / 4 * 2 + (x / 2) % 2] = c;
+        // Traverse one chroma plane and a pair of rows at a time. Contiguous
+        // slices let LLVM vectorize the 2x2 reduction without per-pixel bounds checks.
+        let (odd, bottom) = aux.split_at_mut(n);
+        let half = w / 2;
+        for p in 0..2 {
+            let plane = &src[(1 + p) * n..(2 + p) * n];
+            for y in 0..h / 2 {
+                let (top, low) = plane[2 * y * w..2 * (y + 1) * w].split_at(w);
+                let (a, b) = odd[2 * y * w..2 * (y + 1) * w].split_at_mut(w);
+                let a = &mut a[p * half..(p + 1) * half];
+                let b = &mut b[p * half..(p + 1) * half];
+                let c = &mut bottom[y * w + p * half..y * w + (p + 1) * half];
+                let uv = &mut main[n + y * w..n + (y + 1) * w];
+                for x in 0..half {
+                    let i = x * 2;
+                    a[x] = top[i + 1];
+                    b[x] = low[i + 1];
+                    c[x] = low[i];
+                    uv[i + p] =
+                        ((top[i] as u16 + a[x] as u16 + b[x] as u16 + c[x] as u16 + 2) / 4) as u8;
                 }
             }
         }
@@ -54,24 +59,29 @@ impl Size {
         }
         out.resize(n * 3, 0);
         out[..n].copy_from_slice(&main[..n]);
-        for y in (0..h).step_by(2) {
-            for x in (0..w).step_by(2) {
-                for p in 0..2 {
-                    let avg = main[n + y / 2 * w + x + p] as i32;
-                    let odd = y * w + p * w / 2 + x / 2;
-                    let b = aux[odd];
-                    let d = aux[odd + w];
-                    let c = aux[n + y / 2 * w + p * w / 2 + x / 4 * 2 + (x / 2) % 2];
-                    let a = 4 * avg - b as i32 - c as i32 - d as i32;
-                    let i = (1 + p) * n + y * w + x;
-                    out[i] = if (a - avg).abs() > 30 {
+        let (odd, bottom) = aux.split_at(n);
+        let half = w / 2;
+        for p in 0..2 {
+            let plane = &mut out[(1 + p) * n..(2 + p) * n];
+            for y in 0..h / 2 {
+                let (top, low) = plane[2 * y * w..2 * (y + 1) * w].split_at_mut(w);
+                let offset = 2 * y * w + p * half;
+                let b = &odd[offset..offset + half];
+                let d = &odd[offset + w..offset + w + half];
+                let c = &bottom[y * w + p * half..y * w + (p + 1) * half];
+                let uv = &main[n + y * w..n + (y + 1) * w];
+                for x in 0..half {
+                    let i = 2 * x;
+                    let avg = uv[i + p] as i32;
+                    let a = 4 * avg - b[x] as i32 - c[x] as i32 - d[x] as i32;
+                    top[i] = if (a - avg).abs() > 30 {
                         a.clamp(0, 255) as u8
                     } else {
                         avg as u8
                     };
-                    out[i + 1] = b;
-                    out[i + w] = c;
-                    out[i + w + 1] = d;
+                    top[i + 1] = b[x];
+                    low[i] = c[x];
+                    low[i + 1] = d[x];
                 }
             }
         }

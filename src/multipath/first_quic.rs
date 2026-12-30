@@ -358,6 +358,68 @@ mod tests {
         assert!(rx.accepts(0, true, true));
     }
 
+    // Opt in because these inject actual transport deadlines (about 30 s).
+    #[tokio::test]
+    #[ignore]
+    async fn mp76_quic_deadlines_keep_control() {
+        use super::super::frames;
+        use base::message_proto::{EncodedVideoFrames, EncodedVideoFrame, VideoFrame, Message};
+        use hbb_common::{protobuf::Message as _, tokio::sync::mpsc};
+        let a = probe::tests::candidate().await;
+        let b = probe::tests::candidate().await;
+        let (aa, ba) = (a.address, b.address);
+        let viewer = transport::Identity::new().unwrap();
+        let host = transport::Identity::new().unwrap();
+        let cert = viewer.certificate();
+        let session = Session { viewer: [1; 32], host: [2; 32] };
+        let (left, right) = tokio::join!(
+            transport::primary(a, ba, session, Role::Viewer, viewer, host.certificate()),
+            transport::primary(b, aa, session, Role::Host, host, cert),
+        );
+        let mut left = Stream::Tcp(FramedStream::from(Primary(left.unwrap()), aa));
+        let mut right = Stream::Tcp(FramedStream::from(Primary(right.unwrap()), ba));
+        let key = hbb_common::sodiumoxide::crypto::secretbox::gen_key();
+        left.set_key(key.clone());
+        right.set_key(key);
+        let rx = connection(&left).unwrap();
+        let tx = connection(&right).unwrap();
+        for read in [false, true] {
+            if read { rx.set_max_concurrent_uni_streams(32u32.into()); }
+            let mut times = vec![];
+            for seq in 1..=20 {
+                let mut vf = VideoFrame::new();
+                vf.set_vp9s(EncodedVideoFrames {
+                    frames: vec![EncodedVideoFrame { key:true, pts:seq, data:vec![5;32768].into(),..Default::default() }],
+                    ..Default::default()
+                });
+                let mut m = Message::new();
+                m.set_video_frame(vf);
+                let start = std::time::Instant::now();
+                if read {
+                    let mut incomplete = tx.open_uni().await.unwrap();
+                    incomplete.write_all(&[0,0]).await.unwrap();
+                    let (output,_keep) = mpsc::channel(1);
+                    let err = frames::receive(&rx, output, Default::default()).await.unwrap_err();
+                    assert!(err.is::<tokio::time::error::Elapsed>());
+                } else {
+                    let (upload, input) = mpsc::channel(1);
+                    upload.try_send((std::sync::Arc::new(m.clone()),None)).unwrap();
+                    drop(upload);
+                    let err = frames::send(&tx, input, Default::default()).await.unwrap_err();
+                    assert!(err.to_string().contains("open deadline"));
+                }
+                let fallback = std::time::Instant::now();
+                right.send(&m).await.unwrap();
+                let data = timeout(Duration::from_secs(2),left.next()).await.unwrap().unwrap().unwrap();
+                let got = Message::parse_from_bytes(&data).unwrap();
+                assert_eq!(got.video_frame().vp9s().frames[0].pts,seq);
+                times.push((fallback.elapsed().as_micros(),start.elapsed().as_millis()));
+            }
+            times.sort_unstable();
+            eprintln!("read={read} recovery_us_p95={} max_gap_ms={}",times[18].0,times.iter().map(|t|t.1).max().unwrap());
+        }
+    }
+
     #[test]
     fn signed_offer_is_short_lived_specific_to_the_device_and_single_use() {
         let (pk, sk) = sign::gen_keypair();

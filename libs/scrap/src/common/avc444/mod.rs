@@ -87,20 +87,24 @@ fn one(
     );
     let len = enc.encoder.length as usize;
     ensure!(len <= 64 * 1024 * 1024 && f.u <= len, "NV12 bounds");
-    tmp.resize(len, 0);
-    for (plane, base, rows, offset) in [(0, 0, h, 0), (1, f.u, h / 2, w * h)] {
-        let stride = f.stride[plane];
-        ensure!(
-            (w..=16384).contains(&stride) && base + rows * stride <= len,
-            "NV12 stride"
-        );
-        for y in 0..rows {
-            let i = base + y * stride;
-            let j = offset + y * w;
-            tmp[i..i + w].copy_from_slice(&src[j..j + w]);
+    let mut frames = if len == src.len() && f.u == w * h && f.stride[..2] == [w, w] {
+        enc.encode(src, pts)?
+    } else {
+        tmp.resize(len, 0);
+        for (plane, base, rows, offset) in [(0, 0, h, 0), (1, f.u, h / 2, w * h)] {
+            let stride = f.stride[plane];
+            ensure!(
+                (w..=16384).contains(&stride) && base + rows * stride <= len,
+                "NV12 stride"
+            );
+            for y in 0..rows {
+                let i = base + y * stride;
+                let j = offset + y * w;
+                tmp[i..i + w].copy_from_slice(&src[j..j + w]);
+            }
         }
-    }
-    let mut frames = enc.encode(tmp, pts)?;
+        enc.encode(tmp, pts)?
+    };
     ensure!(frames.len() == 1, "delayed AVC output");
     let packet = frames.remove(0);
     ensure!(
