@@ -64,6 +64,7 @@ pub trait EncoderApi {
 
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame>;
 
+    fn chroma_due(&self) -> bool { false }
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
     #[cfg(feature = "vram")]
@@ -115,6 +116,9 @@ pub struct Decoder {
     h265_ram: Option<HwRamDecoder>,
     #[cfg(rev_rext)]
     rext: crate::rext::Receiver,
+    #[cfg(feature="hwcodec")]
+    dual: crate::avc444::Receiver,
+    pub dual_failed: bool,
     #[cfg(feature = "vram")]
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
@@ -288,6 +292,12 @@ impl Encoder {
         if h265_useable {
             auto_codec = CodecFormat::H265;
         }
+        if h264_useable && preference == PreferCodec::Auto &&
+            decodings.values().all(|d| d.prefer_chroma == Chroma::I444.into() && d.i444.avc444v2) &&
+            !(h265_useable && decodings.values().all(|d| d.i444.h265) && crate::rext::available(true)) &&
+            crate::avc444::available(true) {
+            auto_codec = CodecFormat::H264;
+        }
         if preference == PreferCodec::Auto && !decodings.is_empty() && !h265_useable && !h264_useable
             && decodings.values().all(|d| d.prefer_chroma == Chroma::I444.into()
                 && d.prefer == PreferCodec::Auto.into() && d.i444.vp9)
@@ -346,6 +356,14 @@ impl Encoder {
         PEER_DECODINGS.lock().unwrap().values().any(|d| d.prefer_chroma == Chroma::I444.into())
     }
 
+    pub fn avc_for_all() -> bool {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        crate::rext::policy::eligible(peers.values().map(|d| (
+            d.prefer_chroma == Chroma::I444.into(), d.ability_h264 > 0 && d.i444.avc444v2,
+            d.prefer == PreferCodec::Auto.into() || d.prefer == PreferCodec::H264.into(),
+        )))
+    }
+
     pub fn rext_for_all() -> bool {
         let peers = PEER_DECODINGS.lock().unwrap();
         crate::rext::policy::eligible(peers.values().map(|d| (
@@ -361,6 +379,7 @@ impl Encoder {
             av1: !disable_av1(),
             i444: Some(CodecAbility {
                 h265: crate::rext::available(true),
+                avc444v2: crate::avc444::available(true),
                 vp9: true,
                 av1: true,
                 ..Default::default()
@@ -522,6 +541,9 @@ impl Decoder {
                 _ => {}
             }
         }
+        if decoding.ability_h264 > 0 && crate::avc444::available(false) {
+            decoding.i444.mut_or_insert_default().avc444v2 = true;
+        }
         if decoding.ability_h265 > 0 && crate::rext::available(false) {
             decoding.i444.mut_or_insert_default().h265 = true;
         }
@@ -639,6 +661,9 @@ impl Decoder {
             h265_ram,
             #[cfg(rev_rext)]
             rext: Default::default(),
+            #[cfg(feature="hwcodec")]
+            dual: Default::default(),
+            dual_failed: false,
             #[cfg(feature = "vram")]
             h264_vram,
             #[cfg(feature = "vram")]
@@ -659,6 +684,8 @@ impl Decoder {
     }
 
     pub fn hardware_chroma_path(&self) -> Option<u32> {
+        #[cfg(feature="hwcodec")]
+        if self.dual.active() { return self.dual.path(); }
         #[cfg(rev_rext)]
         if self.using_rext() {
             return Some(if self.rext.backend == 1 {6} else {7});
@@ -719,6 +746,22 @@ impl Decoder {
             }
             #[cfg(any(feature = "hwcodec", feature = "vram"))]
             video_frame::Union::H264s(h264s) => {
+                #[cfg(feature="hwcodec")]
+                if !h264s.avc444v2.is_empty() {
+                    if !crate::avc444::available(false) { bail!("AVC444 unavailable"); }
+                    *_pixelbuffer = true;
+                    let result = self.dual.handle(h264s, rgb, chroma);
+                    if result.is_err() {
+                        self.dual_failed = true;
+                        self.dual = Default::default();
+                        crate::avc444::revoke(false);
+                    }
+                    return result;
+                } else if self.dual.active() || self.dual_failed {
+                    if !h264s.frames.first().is_some_and(|k| k.key) { bail!("missing AVC reset"); }
+                    self.dual = Default::default();
+                    self.dual_failed = false;
+                }
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h264_vram {

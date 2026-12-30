@@ -411,8 +411,9 @@ pub(crate) fn capture(
     acceleration: &'static str,
     i444: bool,
     true_color: bool,
+    dual: bool,
 ) {
-    let pixel_path = if !i444 {1} else {match acceleration {
+    let pixel_path = if dual {11} else if !i444 {1} else {match acceleration {
         "nvenc" => 3, "qsv" => 4, "vaapi" => 5, _ => 2,
     }};
     SOURCE.set(Some(Capture {
@@ -800,7 +801,8 @@ impl Trace {
             r.detail.health = Some(Health {
                 pixel_path: match a.pixel_path.load(Ordering::Relaxed) {
                     1=>"420", 2=>"software444", 3=>"nvenc444", 4=>"qsv444", 5=>"va444",
-                    6=>"cuda_read444", 7=>"va_read444", 8=>"rext_rejected", _=>"",
+                    6=>"cuda_read444", 7=>"va_read444", 8=>"rext_rejected",
+                    9=>"avc_main", 10=>"avc_joined", 11=>"avc_adaptive", _=>"",
                 },
                 true_color: match a.true_color.load(Ordering::Relaxed) {1=>Some(false), 2=>Some(true), _=>None},
                 control_ms: read(&a.control).map(age),

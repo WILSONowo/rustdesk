@@ -21,6 +21,7 @@ class SliderDraft {
 }
 
 // A checked preference is a request. Only the negotiated chroma proves 4:4:4.
-bool supportsTrueColor(String? format, {bool rext = false}) =>
+bool supportsTrueColor(String? format, {bool rext = false, bool avc = false}) =>
     const ['AV1', 'VP9'].contains(format?.toUpperCase()) ||
+    (avc && format?.toUpperCase() == 'H264') ||
     (rext && format?.toUpperCase() == 'H265');

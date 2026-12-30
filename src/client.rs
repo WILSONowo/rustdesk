@@ -2838,7 +2838,7 @@ impl VideoHandler {
                     }
                 }
                 self.first_frame = false;
-                if self.record {
+                if self.record && !matches!(frame, base::message_proto::video_frame::Union::H264s(f) if !f.avc444v2.is_empty()) {
                     self.recorder.lock().unwrap().as_mut().map(|r| {
                         let (w, h) = if *pixelbuffer {
                             (self.rgb.w, self.rgb.h)
@@ -4394,7 +4394,9 @@ pub fn start_video_thread<F, T>(
                                     // 3. If the error does not occur. Switch from A to display B. The error occurs.
                                     //
                                     // to-do: fix the error
-                                    if handler.decoder.rejected_rext() {
+                                    if handler.decoder.dual_failed {
+                                        session.send(Data::Message(session.lc.read().unwrap().update_supported_decodings()));
+                                    } else if handler.decoder.rejected_rext() {
                                         if let Some(t) = &timing {
                                             t.viewer_color(8, session.get_toggle_option("i444".into()));
                                         }
@@ -4410,7 +4412,7 @@ pub fn start_video_thread<F, T>(
                         // check invalid decoders
                         let mut should_update_supported = false;
                         if let Some(handler) = video_handler.as_mut() {
-                            if handler.decoder.rejected_rext() {
+                            if handler.decoder.dual_failed || handler.decoder.rejected_rext() {
                                 // The RExt withdrawal goes through the normal capability update.
                                 // Keep the same codec available for 4:2:0.
                                 handler.fail_counter = 0;

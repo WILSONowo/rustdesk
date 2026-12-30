@@ -7,7 +7,11 @@ message EncodedVideoFrame {
   int64 pts = 3;
 }
 
-message EncodedVideoFrames { repeated EncodedVideoFrame frames = 1; }
+message EncodedVideoFrames {
+  repeated EncodedVideoFrame frames = 1;
+  // H264 only. LC, generation, source sequence, dimensions, optional auxiliary AU.
+  bytes avc444v2 = 2;
+}
 
 message RGB { bool compress = 1; }
 
@@ -117,6 +121,7 @@ message CodecAbility {
   bool av1 = 3;
   bool h264 = 4;
   bool h265 = 5;
+  bool avc444v2 = 6;
 }
 
 message SupportedEncoding {

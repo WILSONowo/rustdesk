@@ -40,6 +40,13 @@ cfg_if! {
 
 pub mod codec;
 pub mod rext;
+#[cfg(feature="hwcodec")]
+pub mod avc444;
+#[cfg(not(feature="hwcodec"))]
+pub mod avc444 {
+    pub fn available(_:bool)->bool{false}
+    pub fn wanted(_:usize,_:usize)->bool{false}
+}
 pub mod convert;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;
@@ -213,6 +220,7 @@ impl Frame<'_> {
 }
 
 pub enum EncodeInput<'a> {
+    RepeatChroma,
     YUV(&'a [u8]),
     Texture((*mut c_void, usize)),
     #[cfg(all(windows, feature = "vram"))]

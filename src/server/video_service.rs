@@ -834,7 +834,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
         _ => "cpu",
     };
-    crate::diagnostics::capture(service_start, capture_method, encoder.is_hardware(), acceleration, use_i444, Encoder::true_color_requested());
+    crate::diagnostics::capture(service_start, capture_method, encoder.is_hardware(), acceleration, use_i444, Encoder::true_color_requested(), use_i444 && codec_format == CodecFormat::H264);
     #[cfg(windows)]
     start_uac_elevation_check();
 
@@ -902,6 +902,8 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
         let wants_444 = if codec_format == CodecFormat::H265 {
             vs.source.is_monitor() && scrap::rext::wanted(c.width, c.height)
+        } else if codec_format == CodecFormat::H264 {
+            vs.source.is_monitor() && !client_record && !record_incoming && scrap::avc444::wanted(c.width,c.height)
         } else {
             Encoder::use_i444(&encoder_cfg)
         };
@@ -1168,6 +1170,13 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         }
                     }
                 }
+                if encoder.chroma_due() && !pressure && !sp.is_option_true(OPTION_REFRESH) {
+                    let ids = handle_one_frame(display_idx, &sp, EncodeInput::RepeatChroma,
+                        ms, &mut encoder, recorder.clone(), &mut encode_fail_counter,
+                        &mut first_frame, &mut encoder_warmed_up, capture_width, capture_height)?.send_conn_ids;
+                    frame_controller.set_send(now, ids);
+                    send_counter += 1;
+                }
                 if !encoder.latency_free() && yuv.len() > 0 {
                     // yun.len() > 0 means the frame is not texture.
                     if repeat_encode_counter < repeat_encode_max {
@@ -1344,6 +1353,15 @@ fn setup_encoder(
     bool,
     Arc<Mutex<Option<Recorder>>>,
 )> {
+    #[cfg(feature="hwcodec")]
+    if source.is_monitor() && !client_record && !record_incoming
+        && Encoder::negotiated_codec() == CodecFormat::H264 && scrap::avc444::wanted(c.width,c.height) {
+        let fps = VIDEO_QOS.lock().unwrap().highest_fps();
+        match scrap::avc444::create(c.width,c.height,quality,fps) {
+            Ok((encoder,cfg)) => return Ok((encoder,cfg,CodecFormat::H264,true,get_recorder(false,display_idx,false))),
+            Err(_) => scrap::avc444::revoke(true),
+        }
+    }
     if source.is_monitor() && Encoder::negotiated_codec() == CodecFormat::H265
         && scrap::rext::wanted(c.width, c.height)
     {

@@ -54,21 +54,31 @@ fn encoded(mut entry: &[u8]) -> Option<()> {
 pub(super) fn video(mut record: &[u8]) -> Option<()> {
     let mut count = 0;
     let mut display = false;
+    let mut epoch = false;
     while !record.is_empty() {
         match varint(&mut record)? {
             // VideoFrame.{vp9s,h264s,h265s,vp8s,av1s}
-            50 | 82 | 90 | 98 | 106 if count == 0 => {
+            kind @ (50 | 82 | 90 | 98 | 106) if count == 0 => {
                 let mut frames = field(&mut record)?;
                 if frames.is_empty() {
                     return None;
                 }
                 while !frames.is_empty() {
-                    if count >= 64 || varint(&mut frames)? != 10 {
+                    let tag = varint(&mut frames)?;
+                    if tag == 18 && kind == 82 && count == 1 {
+                        if field(&mut frames)?.len() < 17 || !frames.is_empty() { return None; }
+                        break;
+                    }
+                    if count >= 64 || tag != 10 {
                         return None;
                     }
                     encoded(field(&mut frames)?)?;
                     count += 1;
                 }
+            }
+            120 if !epoch => {
+                if varint(&mut record)? < 2 { return None; }
+                epoch = true;
             }
             112 if !display => {
                 if varint(&mut record)? >= 64 {

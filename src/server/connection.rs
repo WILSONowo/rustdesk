@@ -6324,11 +6324,12 @@ impl Connection<'_> {
         let Some(usable) = usable else {
             return;
         };
+        let dual = usable.h264 && scrap::avc444::available(true);
         let rext = usable.h265 && scrap::rext::available(true);
-        if rext != last.i444.h265 {
+        if dual != last.i444.avc444v2 || rext != last.i444.h265 {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
         }
-        if rext != last.i444.h265
+        if dual != last.i444.avc444v2 || rext != last.i444.h265
             || usable.vp8 != last.vp8
             || usable.av1 != last.av1
             || usable.h264 != last.h264
@@ -6340,7 +6341,7 @@ impl Connection<'_> {
                 av1: usable.av1,
                 h264: usable.h264,
                 h265: usable.h265,
-                i444: Some(base::message_proto::CodecAbility { h265: rext, ..last.i444.clone().unwrap_or_default() }).into(),
+                i444: Some(base::message_proto::CodecAbility { avc444v2: dual, h265: rext, ..last.i444.clone().unwrap_or_default() }).into(),
                 ..last.clone()
             };
             log::info!("update supported encoding: {:?}", supported_encoding);

@@ -439,6 +439,12 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn get_toggle_option(&self, name: String) -> bool {
+        if name == "rev-avc444-available" {
+            let lc = self.lc.read().unwrap();
+            return lc.supported_encoding.i444.avc444v2 && lc.supported_encoding.h264
+                && !lc.mark_unsupported.contains(&scrap::CodecFormat::H264)
+                && scrap::avc444::available(false);
+        }
         if name == "rev-rext-available" {
             let lc = self.lc.read().unwrap();
             return lc.supported_encoding.i444.h265 && lc.supported_encoding.h265

@@ -20,7 +20,7 @@ pub fn payload(v: &VideoFrame) -> (u32, bool) {
     match v.union.as_ref() {
         Some(
             Union::Vp8s(f) | Union::Vp9s(f) | Union::Av1s(f) | Union::H264s(f) | Union::H265s(f),
-        ) => f.frames.iter().fold((0u32, false), |(n, k), item| {
+        ) => f.frames.iter().fold((f.avc444v2.len() as u32, false), |(n, k), item| {
             (n.saturating_add(item.data.len() as u32), k || item.key)
         }),
         _ => (0, false),

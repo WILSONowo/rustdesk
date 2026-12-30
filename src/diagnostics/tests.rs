@@ -124,10 +124,10 @@ async fn paired_scope_first_frame_and_no_raw_data() {
                     f.submitted();
                     f.painted();
                 } else {
-                    capture(Instant::now(), "x11", false, "cpu");
+                    capture(Instant::now(), "x11", false, "cpu", false, false, false);
                     #[cfg(windows)]
                     {
-                        capture(Instant::now(), "dxgi", true, "vram");
+                        capture(Instant::now(), "dxgi", true, "vram", false, false, false);
                         sampled_frame(false, Duration::from_micros(1200), Duration::ZERO);
                         encoded_cost(Duration::from_micros(2200));
                     }

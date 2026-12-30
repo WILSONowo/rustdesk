@@ -169,6 +169,7 @@ void main() {
     }
     expect(supportsTrueColor('H265', rext: true), isTrue);
     expect(supportsTrueColor('H264', rext: true), isFalse);
+    expect(supportsTrueColor('H264', avc: true), isTrue);
     expect(supportsTrueColor('VP9'), isTrue);
     expect(supportsTrueColor('av1'), isTrue);
   });

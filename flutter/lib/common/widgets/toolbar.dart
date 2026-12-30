@@ -1094,9 +1094,11 @@ TToggleMenu trueColorMenu(FFI ffi) {
   final codec = data.codecFormat?.toUpperCase() ?? '';
   final supported = pi.platformAdditions.containsKey('rev_display_hz') ||
       versionCmp(pi.version, '1.2.4') >= 0;
+  bool avc() => bind.sessionGetToggleOptionSync(
+      sessionId: sid, arg: 'rev-avc444-available');
   bool rext() => bind.sessionGetToggleOptionSync(
       sessionId: sid, arg: 'rev-rext-available');
-  final available = supported && supportsTrueColor(codec, rext: rext());
+  final available = supported && supportsTrueColor(codec, rext: rext(), avc: avc(), avc: avc());
   final enabled = bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
   final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
   final zh = lang == 'cn' || lang == 'tw' || (lang.isEmpty ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : lang).startsWith('zh');
@@ -1111,8 +1113,8 @@ TToggleMenu trueColorMenu(FFI ffi) {
           ? (zh ? '已请求真彩，等待协商。多人连接需全部支持并选择真彩。'
                 : 'Requested. All viewers must support and select true color.')
           : '';
-  final tip = zh ? '文字和图形边缘更清晰。支持 VP9、AV1 和双方硬件支持的 H.265，可能增加算力和带宽开销。$reason'
-      : 'Sharper text and graphics. Uses VP9, AV1 or compatible HEVC hardware at both ends. May increase load and bandwidth. $reason';
+  final tip = zh ? '文字和图形边缘更清晰。支持 VP9、AV1、硬件 H.265 和自适应 H.264。繁忙时优先保持流畅，可能增加算力和带宽开销。$reason'
+      : 'Sharper text and graphics. Supports VP9, AV1, hardware HEVC and adaptive H.264. Under load, motion takes priority. May increase load and bandwidth. $reason';
   return TToggleMenu(
     actionId: kShortcutActionToggleTrueColor,
     value: enabled,

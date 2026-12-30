@@ -53,7 +53,7 @@ pub struct HwRamEncoderConfig {
 }
 
 pub struct HwRamEncoder {
-    encoder: Encoder,
+    pub(crate) encoder: Encoder,
     pub format: DataFormat,
     pub pixfmt: AVPixelFormat,
     bitrate: u32, //kbs
@@ -315,6 +315,12 @@ pub struct HwRamDecoder {
 }
 
 impl HwRamDecoder {
+    pub(crate) fn ordered_avc() -> ResultType<Self> {
+        let info = Self::try_get(CodecFormat::H264).context("no H264 decoder")?;
+        let ctx = DecodeContext { name: info.name.clone(), device_type: info.hwdevice.clone(), thread_count: 1 };
+        Ok(Self { decoder: Decoder::new(ctx).map_err(|_| anyhow!("AVC decoder"))?, info })
+    }
+
     pub fn try_get(format: CodecFormat) -> Option<CodecInfo> {
         let mut info = None;
         let soft = CodecInfo::soft();
@@ -383,7 +389,7 @@ impl HwRamDecoder {
 }
 
 pub struct HwRamDecoderImage<'a> {
-    frame: &'a DecodeFrame,
+    pub(crate) frame: &'a DecodeFrame,
 }
 
 impl HwRamDecoderImage<'_> {
