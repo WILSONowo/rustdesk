@@ -142,12 +142,26 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
     );
   }
 
-  updateStatus() async {
+  bool _reading = false;
+
+  Future<void> updateStatus() async {
+    if (_reading) return;
+    _reading = true;
+    try {
+      await _readStatus();
+    } finally {
+      _reading = false;
+    }
+  }
+
+  Future<void> _readStatus() async {
     final status =
         jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
     final statusNum = status['status_num'] as int;
     final needsServer = await bind.mainIsUsingPublicServer();
     if (!mounted) return;
+    // The same IPC sample drives the label, button and settings switch.
+    _svcStopped.value = statusNum == -2;
     _needsServer.value = needsServer;
     if (needsServer) {
       stateGlobal.svcStatus.value = SvcStatus.notReady;

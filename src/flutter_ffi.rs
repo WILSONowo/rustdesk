@@ -1198,6 +1198,9 @@ pub fn main_get_connect_status() -> String {
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
+        #[cfg(target_os = "android")]
+        let mut state = crate::rendezvous_mediator::inbound_state().max(-1);
+        #[cfg(target_os = "ios")]
         let mut state = hbb_common::config::get_online_state();
         if state > 0 {
             state = 1;

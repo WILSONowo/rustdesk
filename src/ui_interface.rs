@@ -178,6 +178,10 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
         if crate::is_server() {
             return Config::get_option(key.as_ref());
         }
+        #[cfg(feature = "flutter")]
+        if key.as_ref() == "stop-service" {
+            return if UI_STATUS.lock().unwrap().status_num == -2 { "Y".into() } else { String::new() };
+        }
         let map = OPTIONS.lock().unwrap();
         if let Some(v) = map.get(key.as_ref()) {
             v.to_owned()
@@ -1452,6 +1456,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
+            let mut last_status = std::time::Instant::now();
             loop {
                 tokio::select! {
                     res = c.next() => {
@@ -1487,6 +1492,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 video_conn_count = n;
                             }
                             Ok(Some(ipc::Data::OnlineStatus(Some((mut x, _c))))) => {
+                                last_status = std::time::Instant::now();
                                 if x > 0 {
                                     x = 1
                                 }
@@ -1526,7 +1532,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         allow_err!(c.send(&data).await);
                     }
                     _ = timer.tick() => {
-                        c.send(&ipc::Data::OnlineStatus(None)).await.ok();
+                        if last_status.elapsed().as_secs() >= 5 ||
+                            c.send(&ipc::Data::OnlineStatus(None)).await.is_err() { break; }
                         c.send(&ipc::Data::Options(None)).await.ok();
                         c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();
                         c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();

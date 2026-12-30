@@ -239,6 +239,36 @@ impl IceRoute {
 }
 
 static SHOULD_EXIT: AtomicBool = AtomicBool::new(false);
+// A reachability test also writes latency. Only a real registration reply
+// proves the controlled endpoint is online in this server lifetime.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+fn service_state(stopped: bool, registered: bool, latency: i64) -> i64 {
+    if registered && latency > 0 {
+        latency
+    } else if stopped {
+        -2
+    } else {
+        latency.min(0)
+    }
+}
+
+pub(crate) fn inbound_state() -> i64 {
+    service_state(
+        option2bool("stop-service", &Config::get_option("stop-service")),
+        REGISTERED.load(Ordering::Acquire),
+        config::get_online_state(),
+    )
+}
+
+#[test]
+fn mp73_registration_and_service_status() {
+    assert_eq!(service_state(true, false, 25), -2);
+    assert_eq!(service_state(false, false, 25), 0);
+    assert_eq!(service_state(true, true, 25), 25);
+    assert_eq!(service_state(false, true, -1), -1);
+    assert_eq!(service_state(false, false, 0), 0);
+}
 static MANUAL_RESTARTED: AtomicBool = AtomicBool::new(false);
 static MANUAL_RESTART_NOTIFY: Notify = Notify::const_new();
 static SENT_REGISTER_PK: AtomicBool = AtomicBool::new(false);
@@ -383,6 +413,7 @@ impl RendezvousMediator {
             } else {
                 server.write().unwrap().close_connections();
             }
+            REGISTERED.store(false, Ordering::Release);
             Config::reset_online();
             let timeout = *timeout.read().unwrap();
             // Subscribe before checking the flag so a restart cannot miss the wait.
@@ -555,6 +586,7 @@ impl RendezvousMediator {
         match msg {
             Some(rendezvous_message::Union::RegisterPeerResponse(rpr)) => {
                 update_latency();
+                REGISTERED.store(!rpr.request_pk, Ordering::Release);
                 if rpr.request_pk {
                     log::info!("request_pk received from {}", self.host);
                     self.register_pk(sink).await?;
@@ -562,6 +594,7 @@ impl RendezvousMediator {
             }
             Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
                 update_latency();
+                REGISTERED.store(matches!(rpr.result.enum_value(), Ok(register_pk_response::Result::OK)), Ordering::Release);
                 match rpr.result.enum_value() {
                     Ok(register_pk_response::Result::OK) => {
                         Config::set_key_confirmed(true);

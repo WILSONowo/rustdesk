@@ -5687,8 +5687,9 @@ pub mod peer_online {
         }).buffer_unordered(6).collect::<Vec<_>>();
         let remote = async {
             if registered.is_empty() { return Default::default(); }
-            query_online_states_(&registered, std::time::Duration::from_secs(3))
-                .await.unwrap_or_default()
+            let duration = std::time::Duration::from_secs(3);
+            hbb_common::tokio::time::timeout(duration, query_online_states_(&registered, duration))
+                .await.ok().and_then(Result::ok).unwrap_or_default()
         };
         let ((mut on, mut off), results) = hbb_common::tokio::join!(remote, local);
         for (id, online) in results {

@@ -54,7 +54,11 @@ impl Session {
     ) -> ResultType<Self> {
         if crate::common::is_direct_ip_access(login.get_id()) {
             return Ok(Self {
-                credentials: Some(Credentials::direct_ip(login.get_id())),
+                credentials: Some(match key.filter(|_| secured) {
+                    Some(pk) => Credentials::new(login.get_id().to_owned(),
+                        format!("direct-ip:{}", login.get_id()), pk)?,
+                    None => Credentials::direct_ip(login.get_id()),
+                }),
                 ..Default::default()
             });
         }
