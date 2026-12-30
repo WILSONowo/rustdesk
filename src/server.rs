@@ -221,7 +221,30 @@ pub async fn create_tcp_connection(
     secure: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
-    crate::diagnostics::watch(false, secure, accept_traced_connection(server, stream, addr, secure, meta)).await
+    crate::diagnostics::watch(false, secure, accept_traced_connection(server, stream, addr, secure, meta, false)).await
+}
+
+// Only the explicitly enabled direct listener negotiates this preface. Presence
+// never creates a desktop session, emits a login challenge or records a visit.
+pub(crate) async fn accept_direct(server: ServerPtr, mut stream: Stream, addr: SocketAddr) -> ResultType<()> {
+    use crate::client::direct::{HELLO, STATUS, identity};
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+    let Ok(slot) = SLOTS.try_acquire() else { return Ok(()) };
+    if !connection::address_allowed(hbb_common::try_into_v4(addr).ip()) { return Ok(()); }
+    stream.set_max_packet_length(128);
+    let secure = match timeout(500, stream.next()).await {
+        Err(_) => false, // Legacy viewers wait for Hash without sending anything.
+        Ok(Some(Ok(bytes))) if bytes.as_ref() == STATUS => {
+            timeout(1000, stream.send_raw(identity(&Config::get_key_pair().1))).await??;
+            return Ok(());
+        }
+        Ok(Some(Ok(bytes))) if bytes.as_ref() == HELLO => true,
+        _ => return Ok(()),
+    };
+    drop(slot);
+    crate::diagnostics::watch(false, false, accept_traced_connection(
+        server, stream, addr, secure, ConnectionMeta::default(), true,
+    )).await
 }
 
 async fn accept_traced_connection(
@@ -230,6 +253,7 @@ async fn accept_traced_connection(
     addr: SocketAddr,
     secure: bool,
     meta: ConnectionMeta,
+    direct: bool,
 ) -> ResultType<()> {
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
@@ -257,12 +281,13 @@ async fn accept_traced_connection(
         "unknown"
     });
     tokio::select! {
-        handshake = identity_handshake(&mut stream, secure) => handshake?,
+        handshake = identity_handshake(&mut stream, secure, direct) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
     }
 
+    if direct && secure && !stream.is_secured() { bail!("Direct handshake failed"); }
     if meta.initial_quic && !stream.is_secured() {
         hbb_common::bail!("missing secure identity on initial QUIC connection");
     }
@@ -292,9 +317,12 @@ async fn accept_traced_connection(
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
 /// Separate so it can be raced against the connection's eviction.
-async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
+async fn identity_handshake(stream: &mut Stream, secure: bool, direct: bool) -> ResultType<()> {
     let (sk, pk) = Config::get_key_pair();
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
+        if direct {
+            timeout(CONNECT_TIMEOUT, stream.send_raw(crate::client::direct::identity(&pk))).await??;
+        }
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
         sk_[..].copy_from_slice(&sk);
         let sk = sign::SecretKey(sk_);
@@ -363,7 +391,7 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                                 },
                             )?;
                             crate::diagnostics::pair(&pk.asymmetric_value, &our_pk_b.0);
-                        } else if pk.asymmetric_value.is_empty() {
+                        } else if !direct && pk.asymmetric_value.is_empty() {
                             Config::set_key_confirmed(false);
                             log::info!("Force to update pk");
                         } else {

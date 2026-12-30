@@ -13,6 +13,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your Desktop", "你的桌面"),
         ("desk_tip", "你的桌面可以通过下面的 ID 和密码访问。"),
         ("Password", "密码"),
+        ("Direct device identity mismatch", "直连设备身份已变更。请核实设备，确认更换后删除原连接记录并重新连接。"),
         ("Ready", "就绪"),
         ("Established", "已建立"),
         ("connecting_status", "正在接入 RustDesk 网络..."),

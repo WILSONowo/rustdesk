@@ -103,6 +103,7 @@ pub struct Remote<T: InvokeUiSession> {
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     // Set after PeerInfo for this round, not when the transport connects.
     is_connected: bool,
+    direct_identity: Option<Vec<u8>>,
     // Whether the scheduled initial snapshot may still be sent.
     // The connection loop clears this when handling its result or a live clipboard update.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -158,6 +159,7 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
+            direct_identity: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
@@ -333,8 +335,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+                let manual = crate::common::is_direct_ip_access(&id);
+                if manual && is_secured {
+                    self.direct_identity = pk.clone();
+                }
                 if !is_secured
-                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
                 {
                     self.send_close_reason(&mut peer, "").await;
@@ -1978,6 +1983,13 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
+                        if let Some(pk) = self.direct_identity.take() {
+                            let result = client::direct::remember(&mut self.handler.lc.write().unwrap(), &pk);
+                            if let Err(err) = result {
+                                self.handler.msgbox("error", "Disconnected", &err.to_string(), "");
+                                return false;
+                            }
+                        }
                         crate::diagnostics::login();
                         if !self.is_connected && self.handler.is_default() {
                             log::info!("Desktop peer info after {} ms", self.connect_started.elapsed().as_millis());

@@ -442,36 +442,10 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
-        // to-do: remember the port for each peer, so that we can retry easier
-        if hbb_common::is_ip_str(peer) {
+        if crate::common::is_direct_ip_access(peer) {
             crate::diagnostics::manual();
-            return Ok((
-                (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
-        }
-        // Allow connect to {domain}:{port}
-        if hbb_common::is_domain_port_str(peer) {
-            crate::diagnostics::manual();
-            return Ok((
-                (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
+            let (stream, pk) = direct::connect(peer).await?;
+            return Ok(((stream, true, pk, None, "TCP"), (0, String::new()), false));
         }
 
         let other_server = interface.get_lch().read().unwrap().other_server.clone();
@@ -1773,6 +1747,39 @@ impl Client {
         Ok((conn, direct, pk, kcp, typ))
     }
 
+    async fn finish_kx(conn: &mut Stream, their_pk_b: [u8; 32], kx_version: u32) -> ResultType<()> {
+        let is_webrtc = conn.is_webrtc();
+        let (asymmetric_value, symmetric_value, key) =
+            create_symmetric_key_msg(their_pk_b);
+        // A WebRTC stream is encrypted by DTLS and takes no stream
+        // key of its own, split or not, so the pick says what runs: 0.
+        let picked = if is_webrtc {
+            0
+        } else {
+            hbb_common::tcp::kx_version_for(kx_version)
+        };
+        let mut msg_out = Message::new();
+        msg_out.set_public_key(PublicKey {
+            asymmetric_value: asymmetric_value.clone(),
+            symmetric_value,
+            kx_version: picked,
+            ..Default::default()
+        });
+        timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
+        conn.set_negotiated_key(
+            key,
+            true,
+            &hbb_common::tcp::KxTranscript {
+                initiator_pk: &asymmetric_value,
+                responder_pk: &their_pk_b,
+                advertised: kx_version,
+                picked,
+            },
+        )?;
+        crate::diagnostics::pair(&asymmetric_value, &their_pk_b);
+        Ok(())
+    }
+
     /// Establish secure connection with the server.
     async fn secure_connection(
         peer_id: &str,
@@ -1843,34 +1850,7 @@ impl Client {
                                         bail!("WebRTC DTLS fingerprint not bound to peer identity (possible MITM)");
                                     }
                                 }
-                                let (asymmetric_value, symmetric_value, key) =
-                                    create_symmetric_key_msg(their_pk_b);
-                                // A WebRTC stream is encrypted by DTLS and takes no stream
-                                // key of its own, split or not, so the pick says what runs: 0.
-                                let picked = if is_webrtc {
-                                    0
-                                } else {
-                                    hbb_common::tcp::kx_version_for(kx_version)
-                                };
-                                let mut msg_out = Message::new();
-                                msg_out.set_public_key(PublicKey {
-                                    asymmetric_value: asymmetric_value.clone(),
-                                    symmetric_value,
-                                    kx_version: picked,
-                                    ..Default::default()
-                                });
-                                timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
-                                conn.set_negotiated_key(
-                                    key,
-                                    true,
-                                    &hbb_common::tcp::KxTranscript {
-                                        initiator_pk: &asymmetric_value,
-                                        responder_pk: &their_pk_b,
-                                        advertised: kx_version,
-                                        picked,
-                                    },
-                                )?;
-                                crate::diagnostics::pair(&asymmetric_value, &their_pk_b);
+                                Self::finish_kx(conn, their_pk_b, kx_version).await?;
                             } else {
                                 if is_webrtc {
                                     bail!("WebRTC handshake id mismatch (possible MITM)");
@@ -5685,35 +5665,36 @@ async fn hc_connection_(
     Ok(())
 }
 
+pub(crate) mod direct;
+
 pub mod peer_online {
     use hbb_common::{
         anyhow::bail,
         config::{Config, CONNECT_TIMEOUT, READ_TIMEOUT},
         log,
         rendezvous_proto::*,
-        sleep,
         socket_client::connect_tcp,
         ResultType, Stream,
     };
 
     pub async fn query_online_states<F: FnOnce(Vec<String>, Vec<String>)>(ids: Vec<String>, f: F) {
-        let test = false;
-        if test {
-            sleep(1.5).await;
-            let mut onlines = ids;
-            let offlines = onlines.drain((onlines.len() / 2)..).collect();
-            f(onlines, offlines)
-        } else {
-            let query_timeout = std::time::Duration::from_millis(3_000);
-            match query_online_states_(&ids, query_timeout).await {
-                Ok((onlines, offlines)) => {
-                    f(onlines, offlines);
-                }
-                Err(e) => {
-                    log::debug!("query onlines, {}", &e);
-                }
-            }
+        use hbb_common::futures::{stream, StreamExt};
+        let (addresses, registered): (Vec<_>, Vec<_>) =
+            ids.into_iter().partition(|id| crate::common::is_direct_ip_access(id));
+        let local = stream::iter(addresses).map(|id| async move {
+            let online = super::direct::online(&id).await;
+            (id, online)
+        }).buffer_unordered(6).collect::<Vec<_>>();
+        let remote = async {
+            if registered.is_empty() { return Default::default(); }
+            query_online_states_(&registered, std::time::Duration::from_secs(3))
+                .await.unwrap_or_default()
+        };
+        let ((mut on, mut off), results) = hbb_common::tokio::join!(remote, local);
+        for (id, online) in results {
+            if online { on.push(id); } else { off.push(id); }
         }
+        f(on, off)
     }
 
     async fn create_online_stream() -> ResultType<Stream> {

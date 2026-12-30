@@ -1749,19 +1749,7 @@ impl Connection<'_> {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
-        if !whitelist.is_empty()
-            && whitelist
-                .iter()
-                .filter(|x| x == &"0.0.0.0")
-                .next()
-                .is_none()
-            && whitelist
-                .iter()
-                .filter(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(addr.ip())))
-                .next()
-                .is_none()
-        {
+        if !address_allowed(addr.ip()) {
             self.send_login_error("Your ip is blocked by the peer")
                 .await;
             self.post_alarm_audit(
@@ -7766,6 +7754,13 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 // A space around an entry ("10.0.0.1, 10.0.0.2") is ignored: `IpCidr` rejects " 10.0.0.2", so
 // that address was blocked. Entries that are empty after the trim are dropped, so a
 // whitespace-only value turns the list off, as in `check_id_whitelist` and the dialogs.
+pub(super) fn address_allowed(ip: std::net::IpAddr) -> bool {
+    let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
+    whitelist.is_empty() || whitelist.iter().any(|entry| {
+        entry == "0.0.0.0" || IpCidr::from_str(entry).is_ok_and(|range| range.contains(ip))
+    })
+}
+
 fn ip_whitelist_entries(option: &str) -> Vec<String> {
     option
         .split(',')
