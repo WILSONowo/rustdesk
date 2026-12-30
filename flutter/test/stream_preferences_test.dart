@@ -1,0 +1,132 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/mobile/widgets/stream_preferences.dart';
+
+void main() {
+  testWidgets('mobile remote quality and FPS remain independent', (t) async {
+    final session = Object();
+    var stored = 0;
+    var edits = 0;
+    var qualityEdits = 0;
+    var savedQuality = 'custom';
+    final writes = <int>[];
+    final q = StreamPreference<String>(session, savedQuality, (v) async {
+      savedQuality = v;
+    }, () async => savedQuality);
+    StreamPreference<int> load() =>
+        StreamPreference<int>(session, stored, (v) async {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          writes.add(v);
+          stored = v;
+        }, () async => stored);
+    var p = load();
+    Widget build() => MaterialApp(
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => Column(children: [
+                      StreamChoice<String>(
+                          preference: q,
+                          option: 'custom',
+                          title: const Text('Quality'),
+                          group: (v) => v,
+                          onTap: () => q.edit((_) async {
+                                qualityEdits++;
+                                return null;
+                              })),
+                      for (final v in [0, 30, 60, 90, 120])
+                        StreamChoice<int>(
+                            preference: p,
+                            option: '$v',
+                            title: Text('$v'),
+                            group: rateGroup,
+                            onTap: () => p.select(v)),
+                      StreamChoice<int>(
+                          preference: p,
+                          option: 'custom',
+                          title: const Text('FPS'),
+                          group: rateGroup,
+                          onTap: () => p.edit((_) {
+                                edits++;
+                                return showDialog<int>(
+                                    context: context,
+                                    builder: (ctx) => SimpleDialog(children: [
+                                          TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx, 75),
+                                              child: const Text('75')),
+                                          TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx),
+                                              child: const Text('cancel')),
+                                        ]));
+                              })),
+                    ]))));
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    void check(int value) {
+      final tiles = t
+          .widgetList<RadioListTile<String>>(find.byType(RadioListTile<String>))
+          .skip(1);
+      expect(tiles.where((e) => e.value == e.groupValue).single.value,
+          rateGroup(value));
+      expect(stored, value);
+      expect(savedQuality, 'custom');
+    }
+
+    await t.pumpWidget(build());
+    check(0);
+    await tap(find.text('Quality'));
+    await tap(find.byType(Radio<String>).first);
+    await tap(find.byType(RadioListTile<String>).first);
+    expect(qualityEdits, 3);
+    for (final v in [30, 60, 90, 120]) {
+      await tap(find.text('$v'));
+      check(v);
+    }
+    await tap(find.text('FPS'));
+    await tap(find.text('75'));
+    check(75);
+    await tap(find.byType(Radio<String>).last);
+    await tap(find.text('cancel'));
+    await tap(find.byType(RadioListTile<String>).last);
+    await tap(find.text('75'));
+    expect(edits, 3);
+    check(75);
+    await t.binding.setSurfaceSize(const Size(840, 510));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(build());
+    check(75);
+    await t.pumpWidget(const SizedBox());
+    p = load();
+    await t.pumpWidget(build());
+    check(75);
+    await tap(find.text('0'));
+    check(0);
+    for (final v in [120, 30, 90, 60]) {
+      await t.tap(find.text('$v'));
+      await t.pump(const Duration(milliseconds: 2));
+    }
+    await t.pumpAndSettle();
+    check(60);
+    expect(writes.last, 60);
+  });
+  test('failed writes read back and later changes win', () async {
+    var fps = 30;
+    final session = Object();
+    final p = StreamPreference<int>(session, 30, (v) async {
+      if (v == 120) throw StateError('unavailable');
+      fps = v;
+    }, () async => fps);
+    await p.select(120);
+    expect(p.value, 30);
+    p.select(90);
+    p.select(75);
+    await StreamPreference.settle(session);
+    expect(fps, 75);
+    expect(p.value, 75);
+  });
+}

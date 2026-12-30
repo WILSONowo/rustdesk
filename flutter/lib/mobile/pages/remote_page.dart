@@ -15,6 +15,8 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
+import '../widgets/stream_preferences.dart';
+import '../widgets/stream_menu.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
@@ -1436,6 +1438,7 @@ void showOptions(
 
   List<TRadioMenu<String>> viewStyleRadios =
       await toolbarViewStyle(context, id, gFFI);
+  await StreamPreference.settle(gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
   int initialFps = 0;
@@ -1463,14 +1466,11 @@ void showOptions(
     }
   }
 
+  final qualityRows = qualityChoices(gFFI, id, imageQualityRadios);
+  final fpsRows = frameChoices(gFFI, initialFps, frameRates);
   dialogManager.show((setState, close, context) {
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
-    var imageQuality =
-        (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
-            .obs;
-    final rate = (frameRates.isEmpty ? '' : frameRates.first.groupValue).obs;
-    final selectedFps = initialFps.obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
     final radios = [
       for (var e in viewStyleRadios)
@@ -1489,35 +1489,11 @@ void showOptions(
           ? MobileCustomScaleControls(ffi: gFFI)
           : const SizedBox.shrink()),
       const Divider(color: MyTheme.border),
-      for (var e in imageQualityRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            imageQuality.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) imageQuality.value = v;
-                  }
-                : null)),
+      ...qualityRows,
       const Divider(color: MyTheme.border),
-      if (frameRates.isNotEmpty) Text(translate('FPS')),
-      for (final e in frameRates)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value, rate.value, (v) {
-              if (v == 'custom') {
-                frameRateDialog(gFFI, selectedFps.value, onSaved: (fps) {
-                  selectedFps.value = fps;
-                  rate.value = [30, 60, 90, 120].contains(fps) ? '$fps' : 'custom';
-                });
-              } else if (v != null) {
-                e.onChanged?.call(v);
-                rate.value = v;
-                selectedFps.value = int.tryParse(v) ?? 0;
-              }
-            })),
-      if (frameRates.isNotEmpty) const Divider(color: MyTheme.border),
+      if (fpsRows.isNotEmpty) Text(translate('FPS')),
+      ...fpsRows,
+      if (fpsRows.isNotEmpty) const Divider(color: MyTheme.border),
       for (var e in codecRadios)
         Obx(() => getRadio<String>(
             e.child,

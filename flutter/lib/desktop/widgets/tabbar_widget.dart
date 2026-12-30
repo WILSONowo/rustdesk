@@ -174,8 +174,7 @@ class DesktopTabController {
     if ((isDesktop && (bind.isIncomingOnly() || bind.isOutgoingOnly())) ||
         callOnSelected) {
       if (state.value.tabs.length > index) {
-        if (tabType == DesktopTabType.main && !state.value.tabs[index].closable) return;
-    final key = state.value.tabs[index].key;
+        final key = state.value.tabs[index].key;
         onSelected?.call(key);
       }
     }

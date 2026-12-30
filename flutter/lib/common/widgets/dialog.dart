@@ -1839,8 +1839,8 @@ void showConfirmSwitchSidesDialog(
 
 Future<void> selectFrameRate(FFI ffi, int fps) async {
   final model = ffi.ffiModel;
-  final hz = await model.updateDisplayRate();
   await bind.sessionSetCustomFps(sessionId: ffi.sessionId, fps: fps);
+  final hz = await model.updateDisplayRate();
   if (fps <= 60) return;
 
   final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
@@ -1874,9 +1874,14 @@ Future<void> selectFrameRate(FFI ffi, int fps) async {
   showToast([title, ...messages].join('\n'));
 }
 
-void frameRateDialog(FFI ffi, int current, {ValueChanged<int>? onSaved}) {
+Future<void> frameRateDialog(FFI ffi, int current) async {
+  final fps = await chooseFrameRate(ffi, current);
+  if (fps != null) await selectFrameRate(ffi, fps);
+}
+
+Future<int?> chooseFrameRate(FFI ffi, int current) {
   double rate = current < kMinFps || current > kMaxFps ? 60 : current.toDouble();
-  ffi.dialogManager.show((setState, close, context) {
+  return ffi.dialogManager.show<int>((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate('FPS')),
       content: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1887,11 +1892,7 @@ void frameRateDialog(FFI ffi, int current, {ValueChanged<int>? onSaved}) {
       ]),
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
-        dialogButton('OK', onPressed: () async {
-          await selectFrameRate(ffi, rate.round());
-          onSaved?.call(rate.round());
-          close();
-        }),
+        dialogButton('OK', onPressed: () => close(rate.round())),
       ],
       onCancel: close,
     );
@@ -1938,11 +1939,6 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     }
   }
 
-  final btnClose = dialogButton('Close', onPressed: () async {
-    await setCustomValues();
-    ffi.dialogManager.dismissAll();
-  });
-
   // quality
   final quality = await bind.sessionGetCustomImageQuality(sessionId: sessionId);
   initQuality = quality != null && quality.isNotEmpty
@@ -1969,7 +1965,17 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
       setFps: (v) => setCustomValues(fps: v),
       showFps: !hideFps,
       showMoreQuality: !hideMoreQuality);
-  msgBoxCommon(ffi.dialogManager, 'Custom Image Quality', content, [btnClose]);
+  await ffi.dialogManager.show<void>((setState, close, context) => CustomAlertDialog(
+    title: Text(translate('Custom Image Quality'), style: const TextStyle(fontSize: 21)),
+    content: content,
+    actions: [
+      dialogButton('Close', onPressed: () async {
+        await setCustomValues();
+        close();
+      }),
+    ],
+    onCancel: close,
+  ));
 }
 
 int? _validateTrackpadSpeed(String text) {
