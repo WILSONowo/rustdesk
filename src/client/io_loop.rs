@@ -303,7 +303,8 @@ impl<T: InvokeUiSession> Remote<T> {
             let until = *since + Duration::from_secs(30);
             let operation = async {
                 let mut missing = false;
-                for delay in [500, 1400, 3000, 4000, 4000, 4000, 4000, 4000, 4000] {
+                // Also cover remote-only outages where the local interface never changes.
+                for delay in [500, 1100].into_iter().chain(std::iter::repeat(2200).take(12)) {
                     let end = (Instant::now() + Duration::from_millis(delay))
                         .min(until - Duration::from_secs(1));
                     // No traffic. Wake early if the old local interface comes back.

@@ -106,7 +106,7 @@ class DesktopTabController {
 
   int get length => state.value.tabs.length;
 
-  void add(TabInfo tab) {
+  void add(TabInfo tab, {bool select = true}) {
     if (!isDesktop) return;
     final index = state.value.tabs.indexWhere((e) => e.key == tab.key);
     int toIndex;
@@ -120,6 +120,7 @@ class DesktopTabController {
       toIndex = state.value.tabs.length - 1;
       assert(toIndex >= 0);
     }
+    if (!select) return;
     try {
       // tabPage has not been initialized, call `onSelected` at the end of initState
       jumpTo(toIndex, callOnSelected: false);
@@ -133,6 +134,7 @@ class DesktopTabController {
     if (!isDesktop) return;
     final len = state.value.tabs.length;
     if (index < 0 || index > len - 1) return;
+    if (tabType == DesktopTabType.main && !state.value.tabs[index].closable) return;
     final key = state.value.tabs[index].key;
     final currentSelected = state.value.selected;
     int toIndex = 0;
@@ -172,7 +174,8 @@ class DesktopTabController {
     if ((isDesktop && (bind.isIncomingOnly() || bind.isOutgoingOnly())) ||
         callOnSelected) {
       if (state.value.tabs.length > index) {
-        final key = state.value.tabs[index].key;
+        if (tabType == DesktopTabType.main && !state.value.tabs[index].closable) return;
+    final key = state.value.tabs[index].key;
         onSelected?.call(key);
       }
     }
@@ -200,7 +203,7 @@ class DesktopTabController {
 
   void closeBy(String? key) {
     if (!isDesktop) return;
-    assert(onRemoved != null);
+    assert(tabType == DesktopTabType.main || onRemoved != null);
     if (key == null) {
       if (state.value.selected < state.value.tabs.length) {
         remove(state.value.selected);

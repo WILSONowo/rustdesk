@@ -189,6 +189,9 @@ async fn worker() {
             if d.remove("health").is_none() && d.remove("media").is_none() { break false; }
             d.remove("media");
             d.remove("reasons");
+            if d.get("recovery").and_then(|v| v["dials"].as_u64()).is_some_and(|n| n > 9) {
+                d.remove("recovery");
+            }
             if !confirmed(generation).await { break false; }
             body = json.to_string().into_bytes();
         };

@@ -87,9 +87,14 @@ class DesktopSettingPage extends StatefulWidget {
 
   DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
 
+  // A pinned settings tab can still be off-screen and not yet mounted.
+  static SettingsTabKey? _requested;
   @override
-  State<DesktopSettingPage> createState() =>
-      _DesktopSettingPageState(initialTabkey);
+  State<DesktopSettingPage> createState() {
+    final key = _requested ?? initialTabkey;
+    _requested = null;
+    return _DesktopSettingPageState(key);
+  }
 
   static void switch2page(SettingsTabKey page) {
     try {
@@ -105,8 +110,15 @@ class DesktopSettingPage extends StatefulWidget {
         Rx<SettingsTabKey> selected =
             Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
         selected.value = page;
-        controller.jumpToPage(index);
+        if (controller.hasClients) {
+          controller.jumpToPage(index);
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (controller.hasClients) controller.jumpToPage(index);
+          });
+        }
       } else {
+        _requested = page;
         DesktopTabPage.onAddSetting(initialPage: page);
       }
     } catch (e) {
