@@ -834,7 +834,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         }
         _ => "cpu",
     };
-    crate::diagnostics::capture(service_start, capture_method, encoder.is_hardware(), acceleration);
+    crate::diagnostics::capture(service_start, capture_method, encoder.is_hardware(), acceleration, use_i444, Encoder::true_color_requested());
     #[cfg(windows)]
     start_uac_elevation_check();
 
@@ -1258,6 +1258,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         let wait_begin = Instant::now();
         while !budget.is_zero() && fetched_conn_ids.len() < frame_controller.send_conn_ids.len() {
             let Some(left) = budget.checked_sub(wait_begin.elapsed()) else { break; };
+            if sp.is_option_true(OPTION_REFRESH) { break; }
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
             }
@@ -1281,7 +1282,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         let interval = if encoder_warmed_up { spf } else { poll };
         if encoder_warmed_up && vs.source.is_monitor() && !frame_controller.send_conn_ids.is_empty() {
-            let target = (1.0 / interval.as_secs_f64()).round().clamp(1.0, 120.0) as u32;
+            let target = (1.0 / interval.as_secs_f64()).round().clamp(1.0, 144.0) as u32;
             let next = pacer.next(time.as_nanos() as u64, start.elapsed().as_nanos() as u64, target);
             if let Some(rest) = Duration::from_nanos(next).checked_sub(start.elapsed()) {
                 std::thread::sleep(rest);
@@ -1346,7 +1347,7 @@ fn setup_encoder(
     if source.is_monitor() && Encoder::negotiated_codec() == CodecFormat::H265
         && scrap::rext::wanted(c.width, c.height)
     {
-        let fps = VIDEO_QOS.lock().unwrap().fps();
+        let fps = VIDEO_QOS.lock().unwrap().highest_fps();
         let gop = (client_record || record_incoming).then_some(240);
         if let Some((encoder, cfg)) = scrap::rext::try_encoder(c.width, c.height, quality, fps, gop) {
             return Ok((encoder, cfg, CodecFormat::H265, true, get_recorder(record_incoming, display_idx, false)));

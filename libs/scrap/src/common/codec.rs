@@ -288,6 +288,13 @@ impl Encoder {
         if h265_useable {
             auto_codec = CodecFormat::H265;
         }
+        if preference == PreferCodec::Auto && !decodings.is_empty() && !h265_useable && !h264_useable
+            && decodings.values().all(|d| d.prefer_chroma == Chroma::I444.into()
+                && d.prefer == PreferCodec::Auto.into() && d.i444.vp9)
+
+        {
+            auto_codec = CodecFormat::VP9;
+        }
         if auto_codec == CodecFormat::VP9 || auto_codec == CodecFormat::AV1 {
             let mut system = System::new();
             system.refresh_memory();
@@ -333,6 +340,10 @@ impl Encoder {
     #[inline]
     pub fn negotiated_codec() -> CodecFormat {
         ENCODE_CODEC_FORMAT.lock().unwrap().clone()
+    }
+
+    pub fn true_color_requested() -> bool {
+        PEER_DECODINGS.lock().unwrap().values().any(|d| d.prefer_chroma == Chroma::I444.into())
     }
 
     pub fn rext_for_all() -> bool {
@@ -647,6 +658,21 @@ impl Decoder {
         self.format
     }
 
+    pub fn hardware_chroma_path(&self) -> Option<u32> {
+        #[cfg(rev_rext)]
+        if self.using_rext() {
+            return Some(if self.rext.backend == 1 {6} else {7});
+        }
+        None
+    }
+
+    pub fn using_rext(&self) -> bool {
+        #[cfg(rev_rext)]
+        return self.rext.active() && !self.rext.rejected;
+        #[cfg(not(rev_rext))]
+        false
+    }
+
     pub fn rejected_rext(&self) -> bool {
         #[cfg(rev_rext)]
         return self.rext.rejected;
@@ -714,6 +740,9 @@ impl Decoder {
                     let rext = first.and_then(|f| crate::rext::policy::idr(&f.data));
                     if rext == Some(false) && self.rext.active() {
                         self.rext = Default::default();
+                    }
+                    if self.rext.rejected {
+                        return Ok(false);
                     }
                     if rext == Some(true) || self.rext.active() {
                         *_pixelbuffer = true;

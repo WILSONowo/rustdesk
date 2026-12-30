@@ -28,7 +28,7 @@ const MAX_GAP: Duration = Duration::from_millis(1500);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Default)]
-pub(super) struct Refresh(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>);
+pub(super) struct Refresh(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>, pub(super) u64);
 
 impl Refresh {
     pub fn media_rtt(&self) -> Option<u32> {
@@ -145,7 +145,11 @@ pub(super) async fn send(
             display < MAX_DISPLAYS && (1..=MAX_FRAME as u64).contains(&vf.compute_size()),
             "invalid video record"
         );
-        let bytes = vf.write_to_bytes()?;
+        let bytes = if refresh.3 > 1 {
+            let mut tagged = vf.clone();
+            tagged.split_epoch = refresh.3;
+            tagged.write_to_bytes()?
+        } else { vf.write_to_bytes()? };
         let key = starts_group(vf);
         let now = Instant::now();
         if now >= adjust_at {
@@ -154,10 +158,13 @@ pub(super) async fn send(
         }
         pending.before_frame(display, key, &refresh, now, conn.rtt())?;
         if let Some(t)=ticket.as_mut(){t.start(3);}
-        let deadline = Instant::now() + STALL;
+        let limit = (budget(conn.rtt()) * 2).min(STALL);
+        let remaining = ticket.as_ref().map_or(limit, |t| t.remaining(limit));
+        ensure!(!remaining.is_zero(), "frame open deadline");
+        let deadline = Instant::now() + remaining;
         let mut stream = timeout_at(deadline, conn.open_uni()).await
             .map_err(|_| anyhow!("frame open deadline"))??;
-        let stream = timeout_at(deadline, async {
+        let result = timeout_at(deadline, async {
             // The encrypted control copy has priority 8.
             stream.set_priority(if key { 3 } else { 0 })?;
             stream
@@ -165,9 +172,13 @@ pub(super) async fn send(
                 .await?;
             stream.write_all(&bytes).await?;
             stream.finish()?;
-            Ok::<_, hbb_common::anyhow::Error>(stream)
-        })
-        .await.map_err(|_| anyhow!("frame write deadline"))??;
+            Ok::<_, hbb_common::anyhow::Error>(())
+        }).await;
+        if result.is_err() {
+            let _ = stream.reset(SUPERSEDED.into());
+            bail!("frame write deadline");
+        }
+        result.unwrap()?;
         drop(ticket);
         refresh.pressure(now.elapsed(), key);
         if pending.inflight.len() == LIMIT as usize {
@@ -285,6 +296,7 @@ pub(super) async fn receive(conn: &Connection, output: mpsc::Sender<Frame>, refr
         let limit = gaps.deadline.unwrap_or(until).min(until);
         match timeout_at(limit, read(&mut stream)).await?? {
             Delivery::Reset(code) => gaps.skip(code, Instant::now())?,
+            Delivery::Frame(frame) if frame.0.split_epoch != refresh.3 => continue,
             Delivery::Frame(frame) if gaps.accepts(&frame.0) => {
                 refresh.2.store(conn.rtt().as_millis().min(60000) as usize + 1, Ordering::Relaxed);
                 // A retransmission can deliver multiple records at once. Keep the

@@ -191,6 +191,7 @@ struct RextEncoder {
     fps: u32,
     backend: i32,
     first: bool,
+    budget: super::policy::Budget,
 }
 impl RextEncoder {
     fn rate(w: usize, h: usize, ratio: f32, fps: u32) -> u32 {
@@ -209,7 +210,7 @@ pub fn encoder(
     if backend == 0 || !super::policy::dimensions(w, h) {
         bail!("RExt unavailable")
     }
-    let fps = fps.clamp(5, 120);
+    let fps = fps.clamp(5, 144);
     let kb = RextEncoder::rate(w, h, quality, fps);
     let codec = Codec::wrap(unsafe {
         rev_encoder(
@@ -245,6 +246,7 @@ pub fn encoder(
                 fps,
                 backend,
                 first: true,
+                budget: Default::default(),
             }),
         },
         cfg,
@@ -255,8 +257,12 @@ impl EncoderApi for RextEncoder {
         bail!("RExt needs an explicit frame rate")
     }
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame> {
+        let started = Instant::now();
         let (bytes, key) = self.codec.encode(frame.yuv()?, ms, self.kb)?;
         if (self.first || key) && (!key || super::policy::idr(bytes) != Some(true)) {
+            bail!(ENCODE_NEED_SWITCH)
+        }
+        if !key && self.budget.overloaded(self.fps, started.elapsed()) {
             bail!(ENCODE_NEED_SWITCH)
         }
         self.first = false;
@@ -313,6 +319,7 @@ impl EncoderApi for RextEncoder {
 pub struct Receiver {
     codec: Option<Codec>,
     pub rejected: bool,
+    pub backend: i32,
 }
 impl Receiver {
     pub fn active(&self) -> bool {
@@ -332,7 +339,14 @@ impl Receiver {
                 if !super::available(false) {
                     bail!("no RExt decoder")
                 }
-                self.codec = Some(Codec::wrap(unsafe { rev_decoder(super::backend(false)) })?);
+                if self.codec.is_none() {
+                    let backend = super::backend(false);
+                    if backend == 0 {
+                        bail!("RExt disabled")
+                    }
+                    self.codec = Some(Codec::wrap(unsafe { rev_decoder(backend) })?);
+                    self.backend = backend;
+                }
             }
             let codec = self
                 .codec

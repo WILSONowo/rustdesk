@@ -831,6 +831,7 @@ impl Connection<'_> {
         let mut on_media = 0u64;
         let mut last_refresh = None;
         let mut fallback = false;
+        let mut retired_before = None;
         let mut was_media = false;
         let writable = Arc::new(tokio::sync::Notify::new());
         loop {
@@ -840,10 +841,11 @@ impl Connection<'_> {
             let active = conn.media.active();
             if was_media && !active {
                 fallback = true;
+                retired_before = Some(Instant::now());
                 need_key |= std::mem::take(&mut on_media);
                 last_refresh = Some(Instant::now());
             }
-            if active { need_key = 0; fallback = false; }
+            if active { need_key = 0; fallback = false; retired_before = None; }
             was_media = active;
             let pending = matches!(&*conn.stream, Stream::Tcp(tcp) if tcp.desktop_pending());
             if !pending { drop(primary_video.take()); }
@@ -1230,6 +1232,24 @@ impl Connection<'_> {
                     }
                 }
                 crate::multipath::Event::Send(msg) = conn.media.next() => {
+                    // Start the replacement capture before waiting on the wire.
+                    // Serialize control with any in-flight TCP record, keeping reads alive.
+                    let rescue = matches!(msg.media_route().kind.enum_value(),
+                        Ok(media_route::Kind::FALLBACK | media_route::Kind::RESCUE));
+                    if rescue {
+                        conn.refresh_video_display(None);
+                        if let Stream::Tcp(tcp) = &mut *conn.stream {
+                            match tcp.queue_desktop(&msg, &writable) {
+                                Ok(true) => continue,
+                                Ok(false) => {}
+                                Err(err) => {
+                                    crate::diagnostics::ended("fallback_write");
+                                    conn.on_close(&err.to_string(), true).await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     if let Err(err) = conn.stream.send(&msg).await {
                         crate::diagnostics::ended(if matches!(msg.media_route().kind.enum_value(),
                             Ok(media_route::Kind::FALLBACK | media_route::Kind::RESCUE)) {
@@ -1237,9 +1257,6 @@ impl Connection<'_> {
                         } else { "route_write" });
                         conn.on_close(&err.to_string(), true).await;
                         break;
-                    }
-                    if matches!(msg.media_route().kind.enum_value(), Ok(media_route::Kind::FALLBACK | media_route::Kind::RESCUE)) {
-                        conn.refresh_video_display(None);
                     }
                 }
                 Some((instant, value)) = async {
@@ -1271,12 +1288,12 @@ impl Connection<'_> {
                             }
                             continue;
                         }
+                        conn.refresh_video_display(None);
                         if let Err(err) = conn.stream.send(&conn.media.abort()).await {
                             crate::diagnostics::ended("fallback_write");
                             conn.on_close(&err.to_string(), true).await;
                             break;
                         }
-                        conn.refresh_video_display(None);
                         // The rejected delta belongs to the old stream.
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             if (0..64).contains(&vf.display) { need_key |= 1u64 << vf.display; }
@@ -1285,6 +1302,15 @@ impl Connection<'_> {
                             }
                         }
                         continue;
+                    }
+                    if retired_before.is_some_and(|cut| instant < cut) && instant.elapsed() >= Duration::from_millis(120) {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            if (0..64).contains(&vf.display) { need_key |= 1u64 << vf.display; }
+                            if conn.video_ack_required {
+                                video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                            }
+                            continue;
+                        }
                     }
                     if let Some(t) = &mut ticket { t.start(1); }
                     // Keep reading control and heartbeat messages while a TCP
@@ -2423,6 +2449,7 @@ impl Connection<'_> {
         pi.username = username;
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
+            fps144: true,
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             media_route_v1: self.media.enabled() && self.authed_conn_type() == Some(AuthConnType::Remote),
             primary_frames_v1: self.authed_conn_type() == Some(AuthConnType::Remote)
@@ -6298,6 +6325,9 @@ impl Connection<'_> {
             return;
         };
         let rext = usable.h265 && scrap::rext::available(true);
+        if rext != last.i444.h265 {
+            scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
+        }
         if rext != last.i444.h265
             || usable.vp8 != last.vp8
             || usable.av1 != last.av1

@@ -1,4 +1,4 @@
-//! One-shot video split on an existing, secured desktop QUIC session.
+//! Session-bound video split on an existing, secured desktop QUIC session.
 //! Proofs travel inside RustDesk encryption. A relay terminating two TLS
 //! sessions cannot transfer the video capability from one to the other.
 use super::{first_quic, frames, quality, Role};
@@ -27,21 +27,22 @@ impl Binding {
         Some(Self { local: proof(&conn, role)?, remote: proof(&conn, role.peer())?, conn })
     }
 
-    pub fn signal(&self) -> MediaRoute {
-        let mut msg = quality::signal(Kind::PRIMARY_FRAMES, 1, 0);
+    pub fn signal(&self, generation: u64) -> MediaRoute {
+        let mut msg = quality::signal(Kind::PRIMARY_FRAMES, generation, 0);
+        msg.recovery = true;
         msg.nonce = self.local.clone();
         msg
     }
 
     pub fn verify(&self, msg: &MediaRoute) -> bool {
-        msg.sequence == 1 && msg.kind.enum_value() == Ok(Kind::PRIMARY_FRAMES)
+        msg.sequence != 0 && self.conn.close_reason().is_none() && msg.kind.enum_value() == Ok(Kind::PRIMARY_FRAMES)
             && msg.nonce.len() == 32 && memcmp(&self.remote, &msg.nonce)
     }
 
-    pub fn activate(self, role: Role) -> quinn::Connection {
+    pub fn activate(&self, role: Role) -> quinn::Connection {
         if role == Role::Viewer {
             self.conn.set_max_concurrent_uni_streams(frames::LIMIT.into());
         }
-        self.conn
+        self.conn.clone()
     }
 }

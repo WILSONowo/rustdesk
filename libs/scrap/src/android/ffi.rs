@@ -36,6 +36,7 @@ const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
 
 struct FrameRaw {
+    dimensions: (usize, usize),
     name: &'static str,
     data: Vec<u8>,
     ready: bool,
@@ -47,6 +48,7 @@ struct FrameRaw {
 impl FrameRaw {
     fn new(name: &'static str, timeout: Duration) -> Self {
         FrameRaw {
+            dimensions: (0,0),
             name,
             data: Vec::new(),
             ready: false,
@@ -87,8 +89,10 @@ impl FrameRaw {
     }
 }
 
-pub fn get_video_raw(dst: &mut Vec<u8>) -> Option<()> {
-    VIDEO_RAW.lock().ok()?.take(dst)
+pub fn get_video_raw(dst: &mut Vec<u8>, width: usize, height: usize) -> Option<()> {
+    let mut raw = VIDEO_RAW.lock().ok()?;
+    if raw.dimensions != (width, height) { return None; }
+    raw.take(dst)
 }
 
 pub fn get_audio_raw(dst: &mut Vec<u8>) -> Option<()> {
@@ -108,12 +112,28 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     env: JNIEnv,
     _class: JClass,
     buffer: JObject,
+    width: i32, height: i32, row: i32, pixel: i32,
 ) {
+    if pixel != 4 || !(1..=8192).contains(&width) || !(1..=8192).contains(&height)
+        || width*height > 4096*4096 || row < width*4 { return; }
     let jb = JByteBuffer::from(buffer);
-    if let Ok(data) = env.get_direct_buffer_address(&jb) {
-        if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
-            VIDEO_RAW.lock().unwrap().update(data, len);
+    let (Ok(data), Ok(len)) = (env.get_direct_buffer_address(&jb), env.get_direct_buffer_capacity(&jb)) else { return; };
+    let (w,h,stride) = (width as usize,height as usize,row as usize);
+    let Some(size) = (h-1).checked_mul(stride).and_then(|n| n.checked_add(w*4)) else {return};
+    if data.is_null() || len < size || size > isize::MAX as usize {return}
+    let Ok(mut raw) = VIDEO_RAW.lock() else {return};
+    if !raw.enable {return}
+    raw.dimensions=(w,h);
+    if stride==w*4 {
+        raw.update(data,size);
+    } else {
+        let src=unsafe { std::slice::from_raw_parts(data,size) };
+        raw.data.clear();
+        for line in src.chunks(stride) {
+            raw.data.extend_from_slice(&line[..w*4]);
         }
+        raw.ready=true;
+        raw.last_update=Instant::now();
     }
 }
 

@@ -54,6 +54,7 @@ mod caps {
         running: bool,
         until: Option<Instant>,
         backend: i32,
+        failures: u8,
     }
     lazy_static::lazy_static! {
         static ref CACHE: [Mutex<Cache>; 2] = Default::default();
@@ -61,12 +62,13 @@ mod caps {
     pub fn revoke(encode: bool) {
         let mut c = CACHE[encode as usize].lock().unwrap();
         c.backend = 0;
+        c.failures = c.failures.saturating_add(1);
         c.until = Some(Instant::now() + Duration::from_secs(90));
     }
     pub fn backend(encode: bool) -> i32 {
         let mut c = CACHE[encode as usize].lock().unwrap();
         let now = Instant::now();
-        if c.running || c.until.is_some_and(|t| t > now) {
+        if c.failures >= 3 || c.running || c.until.is_some_and(|t| t > now) {
             return c.backend;
         }
         c.running = true;

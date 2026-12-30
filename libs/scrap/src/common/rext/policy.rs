@@ -131,3 +131,49 @@ fn rext_idr() {
     assert!(!dimensions(usize::MAX, 144));
     assert!(!dimensions(1921, 1080));
 }
+
+// Only sustained processing overload counts. Idle gaps and wire delay do not.
+#[derive(Default)]
+pub struct Budget {
+    fps: u32,
+    frames: u32,
+    slow: u32,
+    windows: u8,
+}
+impl Budget {
+    pub fn overloaded(&mut self, fps: u32, cost: std::time::Duration) -> bool {
+        if fps != self.fps {
+            *self = Self { fps, ..Default::default() };
+        }
+        self.frames += 1;
+        if cost.as_micros() * fps as u128 > 1_200_000 {
+            self.slow += 1;
+        }
+        if self.frames < (fps / 2).max(8) {
+            return false;
+        }
+        self.windows = if self.slow * 2 > self.frames {
+            self.windows.saturating_add(1)
+        } else {
+            0
+        };
+        self.slow = 0;
+        self.frames = 0;
+        self.windows >= 3
+    }
+}
+#[cfg(test)]
+#[test]
+fn sustained_cost() {
+    let mut budget = Budget::default();
+    let ms = std::time::Duration::from_millis;
+    for fps in [60, 75, 90, 120, 144] {
+        for _ in 0..fps * 2 {
+            assert!(!budget.overloaded(fps, ms(4)))
+        }
+    }
+    for _ in 0..179 {
+        assert!(!budget.overloaded(120, ms(15)))
+    }
+    assert!(budget.overloaded(120, ms(15)));
+}

@@ -426,10 +426,13 @@ class MainService : Service() {
                             // If not call acquireLatestImage, listener will not be called again
                             imageReader.acquireLatestImage().use { image ->
                                 if (image == null || !isStart) return@setOnImageAvailableListener
-                                val planes = image.planes
-                                val buffer = planes[0].buffer
-                                buffer.rewind()
-                                FFI.onVideoFrameUpdate(buffer)
+                                if (imageReader !== this@MainService.imageReader) return@setOnImageAvailableListener
+                                val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
+                                val crop = image.cropRect
+                                val buffer = plane.buffer.duplicate()
+                                buffer.position(crop.top * plane.rowStride + crop.left * plane.pixelStride)
+                                FFI.onVideoFrameUpdate(buffer.slice(), crop.width(), crop.height(),
+                                    plane.rowStride, plane.pixelStride)
                             }
                         } catch (ignored: java.lang.Exception) {
                         }

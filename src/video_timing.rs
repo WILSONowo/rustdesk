@@ -101,6 +101,12 @@ pub struct Ticket {
     path: u32,
 }
 impl Ticket {
+    // Opening and writing one independently cancellable stream share the
+    // remaining frame budget. Never apply this deadline to encrypted TCP.
+    pub(crate) fn remaining(&self, limit: std::time::Duration) -> std::time::Duration {
+        limit.saturating_sub(self.at.elapsed())
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.at.elapsed() >= std::time::Duration::from_millis(120)
     }
@@ -161,6 +167,16 @@ impl Pacer {
 mod tests {
     use super::*;
     #[test]
+    fn mp76_backlog_spends_the_same_budget_as_the_writer() {
+        use std::time::Duration;
+        let tx = Tx::default();
+        for age in [2951, 3188, 6226] {
+            let at = Instant::now() - Duration::from_millis(age);
+            let ticket = tx.ticket(at);
+            assert!(ticket.remaining(Duration::from_millis(900)).is_zero());
+        }
+    }
+    #[test]
     fn mp62_ticket_cleanup() {
         let tx = Tx::default();
         let at = Instant::now() - std::time::Duration::from_millis(100);
@@ -184,7 +200,7 @@ mod tests {
 
     #[test]
     fn mp65_late_capture_does_not_halve_throughput_or_burst() {
-        for fps in [30, 60, 90, 120] {
+        for fps in [30, 60, 90, 120, 144] {
             let period = 1_000_000_000_u64.div_ceil(fps as u64);
             let mut p = Pacer::default();
             let mut at = 0;

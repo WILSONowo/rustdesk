@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 String rateGroup(int fps) =>
-    const [0, 30, 60, 90, 120].contains(fps) ? '$fps' : 'custom';
+    const [0, 30, 60, 90, 120, 144].contains(fps) ? '$fps' : 'custom';
 
 // Store outside the overlay builder. Drain any in-flight write before reopening.
 class StreamPreference<T> extends ValueNotifier<T> {

@@ -32,6 +32,8 @@ pub(crate) struct Route {
     physical_allowed: bool,
     binding: Option<super::primary_frames::Binding>,
     split: bool,
+    split_resume: bool,
+    awaiting_marker: bool,
     role: Role,
     policy: Option<Policy>,
     running: Option<Running>,
@@ -146,6 +148,8 @@ impl Route {
             policy,
             binding: None,
             split: false,
+            split_resume: false,
+            awaiting_marker: false,
             running: None,
             trial: None,
             retiring: None,
@@ -192,9 +196,9 @@ impl Route {
     }
 
     pub fn request_frames(&mut self, stream: &Stream) -> Option<Message> {
-        if self.role == Role::Viewer && self.bind_primary(stream) {
+        if self.role == Role::Viewer && !self.split && self.bind_primary(stream) {
             crate::diagnostics::requested();
-            return Some(Self::wrap(self.binding.as_ref()?.signal()));
+            return Some(Self::wrap(self.binding.as_ref()?.signal(1)));
         }
         None
     }
@@ -203,18 +207,33 @@ impl Route {
         if !self.binding.as_ref().is_some_and(|b| b.verify(&msg)) {
             return;
         }
-        let Some(binding) = self.binding.take() else { return };
+        let Some(binding) = self.binding.as_ref() else { return };
+        if self.running.is_some() || msg.sequence != self.attempt.saturating_add(1)
+            || (self.split && (!self.split_resume || !msg.recovery
+                || (self.role == Role::Viewer && !self.awaiting_marker))) {
+            return;
+        }
+        self.split_resume = msg.recovery;
+        self.awaiting_marker = false;
+        self.retry_at = None;
+        self.last_open = Some(Instant::now());
         let (outputs, outgoing) = mpsc::channel(1);
         // An ordered marker after the last original frame. The viewer grants
         // stream credit only after reading it, preserving the decoder chain.
-        if self.role == Role::Host && outputs.try_send(binding.signal()).is_err() {
+        if self.role == Role::Host && outputs.try_send(binding.signal(msg.sequence)).is_err() {
             return;
         }
         let conn = binding.activate(self.role);
         let (incoming, _) = mpsc::channel(1);
         let (upload, frames) = mpsc::channel(2);
         let (video, download) = mpsc::channel(2);
-        let refresh = super::frames::Refresh::default();
+        let mut refresh = super::frames::Refresh::default();
+        if msg.sequence > 1 {
+            refresh.3 = msg.sequence;
+            if self.role == Role::Viewer {
+                self.key_deadline = Some((Instant::now() + Duration::from_millis(850), false));
+            }
+        }
         let requested = refresh.clone();
         let role = self.role;
         let task = tokio::spawn(async move {
@@ -231,7 +250,7 @@ impl Route {
             check: Default::default(), task, attach: None, incoming, outgoing,
             upload, upload_deadline: None, refresh, download,
         });
-        self.attempt = 1;
+        self.attempt = msg.sequence;
         self.split = true;
         self.active = true;
         crate::diagnostics::split();
@@ -626,11 +645,12 @@ impl Route {
         if self.binding.is_some() && msg.compute_size() <= 128
             && msg.kind.enum_value() == Ok(Kind::PRIMARY_FRAMES)
         {
+            let previous = self.attempt;
             self.split_primary(msg);
-            return false;
+            return self.role == Role::Host && self.attempt > 1 && self.attempt != previous;
         }
         if self.split {
-            return self.active && msg.sequence == 1
+            return self.active && msg.sequence == self.attempt
                 && msg.kind.enum_value() == Ok(Kind::FALLBACK) && self.stop();
         }
         if !self.enabled()
@@ -748,6 +768,12 @@ impl Route {
         self.prepared = false;
         if self.role == Role::Viewer && was_active && !self.primary_lost && self.direct_displays != 0 {
             self.primary_refresh = Some((Instant::now(), self.direct_displays));
+        }
+        if self.split && self.role == Role::Viewer && was_active {
+            self.primary_refresh = Some((Instant::now(), u64::MAX));
+            self.failures = if self.last_open.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                1
+            } else { self.failures.saturating_add(1) };
         }
         self.refresh_displays |= if self.split { u64::MAX } else { self.direct_displays };
         self.direct_displays = 0;
@@ -870,7 +896,23 @@ impl Route {
             if let Some(at) = self.retry_at {
                 sleep_until(at).await;
                 self.retry_at = None;
-                self.begin(None);
+                if self.split {
+                    if self.awaiting_marker {
+                        // Late markers cannot reactivate this attempt. Retire the
+                        // remote sender if its marker crossed our deadline.
+                        self.awaiting_marker = false;
+                        self.split_resume = false;
+                        return Event::Send(Self::wrap(quality::signal(Kind::FALLBACK, self.attempt + 1, 0)));
+                    }
+                    if let Some(binding) = self.binding.as_ref().filter(|_| self.split_resume && !self.primary_lost) {
+                        self.awaiting_marker = true;
+                        self.retry_at = Some(Instant::now() + Duration::from_secs(3));
+                        crate::diagnostics::requested();
+                        return Event::Send(Self::wrap(binding.signal(self.attempt + 1)));
+                    }
+                } else {
+                    self.begin(None);
+                }
             }
             if self.running.is_none() {
                 return pending().await;
@@ -963,7 +1005,13 @@ impl Route {
         }
         let mask = 1u64 << display;
         if self.split && self.active {
-            return direct;
+            if self.attempt == 1 { return direct; }
+            if direct && key {
+                self.direct_displays |= mask;
+                self.key_deadline = None;
+                crate::diagnostics::media_mark(self.attempt, 0, "key");
+            }
+            return direct && self.direct_displays & mask != 0;
         }
         if direct {
             if !self.active() {
@@ -984,6 +1032,12 @@ impl Route {
             if key {
                 if self.refresh_displays & mask != 0 {
                     crate::diagnostics::media_mark(self.attempt, 0, "primary_key");
+                    if self.split && self.split_resume && !self.awaiting_marker && self.retry_at.is_none()
+                        && !self.primary_lost && self.attempt < u64::MAX {
+                        let secs = match self.failures { 0 | 1 => 2, 2 => 5, 3 => 15, _ => 60 };
+                        let jitter = hbb_common::rand::random::<u8>() as u64;
+                        self.retry_at = Some(Instant::now() + Duration::from_millis(secs * 1000 + jitter));
+                    }
                     // Only advance the existing retry. A new generation, a lost
                     // primary or a policy change must not create a second job.
                     if std::mem::take(&mut self.fast_after_key) && !self.primary_lost {

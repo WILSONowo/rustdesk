@@ -336,6 +336,26 @@ mod tests {
         assert!(!rx.accepts(0, false, false));
         assert!(rx.accepts(0, false, true));
         assert!(!rx.accepts(1, false, false));
+        let super::super::Event::Send(mut retry) =
+            timeout(Duration::from_secs(3), rx.next()).await.unwrap() else { panic!() };
+        assert_eq!(retry.media_route().sequence, 2);
+        assert!(tx.receive(retry.take_media_route()));
+        let super::super::Event::Send(mut marker) = tx.next().await else { panic!() };
+        let mut old = marker.media_route().clone();
+        old.sequence = 1;
+        rx.receive(old);
+        assert!(!rx.active());
+        rx.receive(marker.take_media_route());
+        assert!(rx.active() && !rx.accepts(0, true, false));
+        let mut frame = frame;
+        frame.mut_vp9s().frames[0].key = true;
+        let mut m = Message::new();
+        m.set_video_frame(frame);
+        assert!(tx.enqueue(&std::sync::Arc::new(m)));
+        let super::super::Event::Frame(frame, _) =
+            timeout(Duration::from_secs(3), rx.next()).await.unwrap() else { panic!() };
+        assert_eq!(frame.split_epoch, 2);
+        assert!(rx.accepts(0, true, true));
     }
 
     #[test]

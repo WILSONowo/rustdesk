@@ -144,6 +144,10 @@ struct Recovery {
 
 #[derive(Default, Serialize)]
 struct Health {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pixel_path: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    true_color: Option<bool>,
     control_ms: Option<u32>,
     capture_ms: Option<u32>,
     encode_ms: Option<u32>,
@@ -230,8 +234,8 @@ pub(crate) fn prompt() { with(|t| { t.report.detail.prompt.get_or_insert(elapsed
 pub(crate) fn ready() { with(|t| { t.report.detail.ready.get_or_insert(elapsed(t.start)); }); }
 pub(crate) fn feedback(target: usize, ceiling: Option<usize>, capacity: Option<usize>) {
     with(|t| {
-        t.pending.target = Some(target.min(120) as u32);
-        t.pending.ceiling = ceiling.map(|n| n.min(120) as u32);
+        t.pending.target = Some(target.min(144) as u32);
+        t.pending.ceiling = ceiling.map(|n| n.min(144) as u32);
         t.pending.capacity = capacity.map(|n| n.min(10000) as u32);
     });
 }
@@ -268,7 +272,7 @@ pub(crate) fn host_rate(fps: u32, viewers: usize, tx: &crate::video_timing::Tx) 
         t.pending.dequeue_ms = t.pending.dequeue_ms.max(queue);
         t.pending.write_ms = t.pending.write_ms.max(write);
         t.pending.pending_ms = t.pending.pending_ms.max(pending);
-        t.pending.ceiling = Some(fps.min(120));
+        t.pending.ceiling = Some(fps.min(144));
         t.pending.viewers = Some(viewers.min(65535) as u32);
         t.window(false);
     });
@@ -310,6 +314,8 @@ pub(crate) type PaintHandle = Arc<Mutex<Weak<Frame>>>;
 
 #[derive(Clone, Copy)]
 struct Capture {
+    pixel_path: u32,
+    true_color: bool,
     at: Instant,
     method: &'static str,
     hardware: bool,
@@ -403,8 +409,14 @@ pub(crate) fn capture(
     method: &'static str,
     hardware: bool,
     acceleration: &'static str,
+    i444: bool,
+    true_color: bool,
 ) {
+    let pixel_path = if !i444 {1} else {match acceleration {
+        "nvenc" => 3, "qsv" => 4, "vaapi" => 5, _ => 2,
+    }};
     SOURCE.set(Some(Capture {
+        pixel_path, true_color,
         at,
         method,
         hardware,
@@ -475,6 +487,8 @@ pub(crate) fn media_mark(attempt: u64, family: u32, stage: &'static str) {
 
 #[derive(Default)]
 struct Activity {
+    pixel_path: AtomicU32,
+    true_color: AtomicU32,
     control: AtomicU32,
     capture: AtomicU32,
     encode: AtomicU32,
@@ -562,12 +576,18 @@ impl Frame {
     pub(crate) fn has_submission(&self) -> bool {
         self.submitted.load(Ordering::Relaxed) != 0
     }
+    pub(crate) fn viewer_color(&self, path: u32, requested: bool) {
+        self.activity.pixel_path.store(path, Ordering::Relaxed);
+        self.activity.true_color.store(if requested {2} else {1}, Ordering::Relaxed);
+    }
     pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
         let now = elapsed(self.start).max(1);
         let a = &self.activity;
         let prev = a.encode.fetch_max(now, Ordering::Relaxed);
         if prev != 0 { a.encode_gap.fetch_max(now.saturating_sub(prev), Ordering::Relaxed); }
         if let Some(c) = SOURCE.get() {
+            a.pixel_path.store(c.pixel_path, Ordering::Relaxed);
+            a.true_color.store(if c.true_color {2} else {1}, Ordering::Relaxed);
             a.capture.fetch_max(now.saturating_sub(elapsed(c.at)).max(1), Ordering::Relaxed);
         }
         if let (Some(c), Some(cost)) = (SOURCE.get(), COSTS.get()) {
@@ -778,6 +798,11 @@ impl Trace {
         let age = |v: u32| r.duration_ms.saturating_sub(v).min(60000);
         if r.stages.login.is_some() {
             r.detail.health = Some(Health {
+                pixel_path: match a.pixel_path.load(Ordering::Relaxed) {
+                    1=>"420", 2=>"software444", 3=>"nvenc444", 4=>"qsv444", 5=>"va444",
+                    6=>"cuda_read444", 7=>"va_read444", 8=>"rext_rejected", _=>"",
+                },
+                true_color: match a.true_color.load(Ordering::Relaxed) {1=>Some(false), 2=>Some(true), _=>None},
                 control_ms: read(&a.control).map(age),
                 capture_ms: read(&a.capture).map(age),
                 encode_ms: read(&a.encode).map(age),

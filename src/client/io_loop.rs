@@ -1895,7 +1895,7 @@ impl<T: InvokeUiSession> Remote<T> {
         let custom_fps = self.handler.lc.read().unwrap().custom_fps.clone();
         let custom_fps = custom_fps.lock().unwrap().clone();
         let mut custom_fps = custom_fps.unwrap_or(30);
-        if custom_fps < 5 || custom_fps > 120 {
+        if custom_fps < 5 || custom_fps > 144 {
             custom_fps = 30;
         }
         let inactive_threshold = 15;
@@ -2120,6 +2120,18 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         crate::diagnostics::login();
+                        if !self.is_connected && self.handler.is_default() {
+                            let update = {
+                                let mut login = self.handler.lc.write().unwrap();
+                                login.peer_fps144 = pi.features.as_ref().is_some_and(|f| f.fps144);
+                                let fps = login.session_rate(login.frame_preference());
+                                let changed = *login.custom_fps.lock().unwrap() != Some(fps as usize);
+                                changed.then(|| login.set_custom_fps(fps, false))
+                            };
+                            if let Some(msg) = update {
+                                if peer.send(&msg).await.is_err() { return false; }
+                            }
+                        }
                         if !self.is_connected && self.handler.is_default() {
                             log::info!("Desktop peer info after {} ms", self.connect_started.elapsed().as_millis());
                         }
@@ -3613,7 +3625,7 @@ struct FpsControl {
 // A peak from a drained queue must not throttle subsequent motion.
 // Require a live backlog and at least two frame intervals of waiting.
 fn pressure_depth(wait_ms: u32, depth: usize, fps: usize) -> usize {
-    let threshold = 2000_usize.div_ceil(fps.clamp(5, 120)).clamp(32, 100);
+    let threshold = 2000_usize.div_ceil(fps.clamp(5, 144)).clamp(32, 100);
     if depth > 1 && wait_ms as usize >= threshold {
         depth.max(fps / 10 + 3)
     } else {

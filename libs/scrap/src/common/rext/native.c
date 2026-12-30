@@ -9,7 +9,7 @@
 typedef struct {
     AVCodecContext *ctx;
     AVPacket *pkt;
-    AVFrame *frame, *cpu;
+    AVFrame *frame, *cpu, *planar;
     AVBufferRef *device;
     int backend;
 } RevCodec;
@@ -19,6 +19,7 @@ void rev_drop(RevCodec *c) {
     av_packet_free(&c->pkt);
     av_frame_free(&c->frame);
     av_frame_free(&c->cpu);
+    av_frame_free(&c->planar);
     avcodec_free_context(&c->ctx);
     av_buffer_unref(&c->device);
     free(c);
@@ -29,7 +30,7 @@ static RevCodec *alloc_codec(const AVCodec *codec, int backend) {
     if (!c) return NULL;
     c->backend = backend;
     if (!(c->ctx = avcodec_alloc_context3(codec)) || !(c->pkt = av_packet_alloc()) ||
-        !(c->frame = av_frame_alloc()) || !(c->cpu = av_frame_alloc())) {
+        !(c->frame = av_frame_alloc()) || !(c->cpu = av_frame_alloc()) || !(c->planar = av_frame_alloc())) {
         rev_drop(c);
         return NULL;
     }
@@ -39,12 +40,12 @@ static RevCodec *alloc_codec(const AVCodec *codec, int backend) {
 }
 
 static int valid(int w, int h) {
-    return w >= 128 && h >= 64 && w <= 4096 && h <= 4096 &&
+    return w >= 144 && h >= 144 && w <= 4096 && h <= 4096 &&
            w*h <= 4096*2160 && !(w&1) && !(h&1);
 }
 
 RevCodec *rev_encoder(int backend, int w, int h, int fps, int kb, int gop, int vbv) {
-    if (!valid(w,h) || fps<5 || fps>120 || kb<1 || kb>200000 || vbv<1 || vbv>8) return NULL;
+    if (!valid(w,h) || fps<5 || fps>144 || kb<1 || kb>200000 || vbv<1 || vbv>8) return NULL;
     const char *name = backend==1 ? "hevc_nvenc" : backend==2 ? "hevc_qsv" : "hevc_vaapi";
     RevCodec *c = alloc_codec(avcodec_find_encoder_by_name(name),backend);
     if (!c) return NULL;
@@ -173,6 +174,26 @@ int rev_decode(RevCodec *c,const uint8_t *bytes,int size,int skip,int *w,int *h,
         if (av_hwframe_transfer_data(dst,f,0)<0) return -5;
         f=dst;
     }
+    if (c->backend==3 && (f->format==AV_PIX_FMT_VUYX || f->format==AV_PIX_FMT_VUYA)) {
+        // VA surfaces can be packed. Convert once, with no chroma subsampling.
+        if (!f->data[0] || f->linesize[0]<*w*4 || f->width<*w || f->height<*h) return -6;
+        AVFrame *planar=c->planar;
+        if (planar->width!=*w || planar->height!=*h) {
+            av_frame_unref(planar);
+            planar->format=AV_PIX_FMT_YUV444P;planar->width=*w;planar->height=*h;
+            if (av_frame_get_buffer(planar,32)<0) return -6;
+        }
+        if (!planar->data[2]) return -6;
+        for (int y=0;y<*h;y++) {
+            const uint8_t *p=f->data[0]+y*f->linesize[0];
+            for (int x=0;x<*w;x++,p+=4) {
+                planar->data[0][y*planar->linesize[0]+x]=p[2];
+                planar->data[1][y*planar->linesize[1]+x]=p[1];
+                planar->data[2][y*planar->linesize[2]+x]=p[0];
+            }
+        }
+        f=planar;
+    }
     if (f->format!=AV_PIX_FMT_YUV444P || f->width<*w || f->height<*h) return -6;
     for (int i=0;i<3;i++) if (!f->data[i] || f->linesize[i]<*w) return -7;
     *u=f->data[1];
@@ -181,6 +202,7 @@ int rev_decode(RevCodec *c,const uint8_t *bytes,int size,int skip,int *w,int *h,
 
 int rev_rgb(RevCodec *c,uint8_t *out,size_t size,int stride,int abgr) {
     AVFrame *f=c->backend?c->cpu:c->frame;
+    if (c->backend==3 && f->format!=AV_PIX_FMT_YUV444P) f=c->planar;
     int w=c->frame->width,h=c->frame->height;
     if (!valid(w,h) || stride<4*w || (size_t)stride*h>size || f->format!=AV_PIX_FMT_YUV444P) return -1;
     return (abgr?I444ToABGR:I444ToARGB)(f->data[0],f->linesize[0],f->data[1],f->linesize[1],

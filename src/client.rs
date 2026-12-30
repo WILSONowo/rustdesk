@@ -2806,7 +2806,10 @@ impl VideoHandler {
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         let format = CodecFormat::from(&vf);
-        if format != self.decoder.format() {
+        let reset_chroma = (self.decoder.using_rext() || self.decoder.rejected_rext())
+            && matches!(&vf.union, Some(base::message_proto::video_frame::Union::H265s(f))
+                if f.frames.first().is_some_and(|k| k.key && scrap::rext::policy::idr(&k.data) != Some(true)));
+        if reset_chroma || format != self.decoder.format() {
             self.reset(Some(format));
         }
         match &vf.union {
@@ -2818,7 +2821,7 @@ impl VideoHandler {
                     pixelbuffer,
                     chroma,
                 );
-                if res.as_ref().is_ok_and(|x| *x) {
+                if self.decoder.rejected_rext() || res.as_ref().is_ok_and(|x| *x) {
                     self.fail_counter = 0;
                 } else {
                     if self.fail_counter < usize::MAX {
@@ -2990,6 +2993,7 @@ pub struct LoginConfigHandler {
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     display_cap: Option<i32>,
+    peer_fps144: bool,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
     pub selected_windows_session_id: Option<u32>,
@@ -3010,7 +3014,7 @@ impl Deref for LoginConfigHandler {
 }
 
 fn frame_limit(requested: i32, unrestricted: bool) -> i32 {
-    let fps = if (5..=120).contains(&requested) { requested } else { 60 };
+    let fps = if (5..=144).contains(&requested) { requested } else { 60 };
     if unrestricted { fps } else { fps.min(30) }
 }
 
@@ -3022,7 +3026,7 @@ fn mp66_legacy_fps_and_explicit_auto() {
     assert_eq!(login.frame_preference(), 0);
     login.config.image_quality = "custom".into();
     assert_eq!(login.frame_preference(), 30);
-    for (raw, expected) in [("75", 75), ("0", 0), ("9999", 0), ("a", 0)] {
+    for (raw, expected) in [("5", 5), ("75", 75), ("120",120), ("121",121), ("143",143), ("144",144), ("145",0), ("0", 0), ("9999", 0), ("a", 0)] {
         login.config.options.insert("rev-fps-limit".into(), raw.into());
         assert_eq!(login.frame_preference(), expected);
     }
@@ -3507,13 +3511,13 @@ impl LoginConfigHandler {
     }
 
     fn session_rate(&self, preference: i32) -> i32 {
-        let cap = self.display_cap.unwrap_or(120);
+        let cap = self.display_cap.unwrap_or(144).min(if self.peer_fps144 {144} else {120});
         let requested = if preference == 0 { self.display_cap.unwrap_or(60) } else { preference };
         frame_limit(requested.min(cap), !crate::using_public_server() || self.direct == Some(true))
     }
 
     pub(crate) fn set_display_cap(&mut self, cap: i32) -> Option<Message> {
-        if self.conn_type != ConnType::DEFAULT_CONN || !(5..=120).contains(&cap) { return None; }
+        if self.conn_type != ConnType::DEFAULT_CONN || !(5..=144).contains(&cap) { return None; }
         self.display_cap = Some(cap);
         let fps = self.session_rate(self.frame_preference());
         if *self.custom_fps.lock().unwrap() == Some(fps as usize) { return None; }
@@ -3525,7 +3529,7 @@ impl LoginConfigHandler {
             self.options.get("custom-fps")
                 .filter(|v| self.image_quality == "custom" || v.as_str() != "30")
         }).and_then(|v| v.parse::<i32>().ok())
-          .filter(|v| (5..=120).contains(v)).unwrap_or(0)
+          .filter(|v| (5..=144).contains(v)).unwrap_or(0)
     }
 
     /// Get [`OptionMessage`] of the current [`LoginConfigHandler`].
@@ -3773,7 +3777,7 @@ impl LoginConfigHandler {
     /// * `fps` - The given fps.
     /// * `save_config` - Save the config.
     pub fn set_custom_fps(&mut self, fps: i32, save_config: bool) -> Message {
-        let preference = if (5..=120).contains(&fps) { fps } else { 0 };
+        let preference = if (5..=144).contains(&fps) { fps } else { 0 };
         let fps = if save_config && self.conn_type == ConnType::DEFAULT_CONN {
             self.session_rate(preference)
         } else { fps };
@@ -4280,6 +4284,7 @@ pub fn start_video_thread<F, T>(
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
         let mut last_submit: Option<std::time::Instant> = None;
+        let mut backlog_since: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -4312,9 +4317,17 @@ pub fn start_video_thread<F, T>(
                             let format_changed = handler.decoder.format() != format;
                             let protected = format_changed || is_view_camera || crate::video_timing::payload(&vf).1;
                             let wait = start.saturating_duration_since(queued);
-                            handler.decoder.skip_rgb = defer_rgb(video_queue.read().unwrap().len(),
-                                protected || handler.record || handler.first_frame, wait,
-                                last_submit.map(|t| t.elapsed()));
+                            let depth = video_queue.read().unwrap().len();
+                            let protect = protected || handler.record || handler.first_frame;
+                            let since = last_submit.map(|t| t.elapsed());
+                            if depth == 0 || protect || !handler.decoder.using_rext() {
+                                backlog_since = None;
+                            }
+                            let lagging = !protect && depth > 0 && handler.decoder.using_rext()
+                                && backlog_since.get_or_insert(start).elapsed() >= Duration::from_millis(500);
+                            handler.decoder.skip_rgb = defer_rgb(depth, protect, wait, since)
+                                || (lagging && wait >= Duration::from_millis(16)
+                                    && since.is_some_and(|d| d < Duration::from_millis(16)));
                             let init = opening.then(|| start.elapsed());
                             let work_start = std::time::Instant::now();
                             let result = handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
@@ -4326,6 +4339,13 @@ pub fn start_video_thread<F, T>(
                             }
                             match result {
                                 Ok(true) => {
+                                    if let Some(t) = &timing {
+                                        if tmp_chroma.is_some() && (last_chroma != tmp_chroma || protected) {
+                                            let path = handler.decoder.hardware_chroma_path().unwrap_or(
+                                                if tmp_chroma == Some(Chroma::I444) {2} else {1});
+                                            t.viewer_color(path, session.get_toggle_option("i444".into()));
+                                        }
+                                    }
                                     latency.record(wait, start.elapsed());
                                     let since = last_submit.map(|t| t.elapsed());
                                     let skip = handler.decoder.rgb_deferred
@@ -4374,6 +4394,12 @@ pub fn start_video_thread<F, T>(
                                     // 3. If the error does not occur. Switch from A to display B. The error occurs.
                                     //
                                     // to-do: fix the error
+                                    if handler.decoder.rejected_rext() {
+                                        if let Some(t) = &timing {
+                                            t.viewer_color(8, session.get_toggle_option("i444".into()));
+                                        }
+                                        session.send(Data::Message(session.lc.read().unwrap().update_supported_decodings()));
+                                    }
                                     log::error!("handle video frame error, {}", e);
                                     session.refresh_video(display as _);
                                 }

@@ -35,7 +35,7 @@ void main() {
                                 qualityEdits++;
                                 return null;
                               })),
-                      for (final v in [0, 30, 60, 90, 120])
+                      for (final v in [0, 30, 60, 90, 120, 144])
                         StreamChoice<int>(
                             preference: p,
                             option: '$v',
@@ -84,7 +84,7 @@ void main() {
     await tap(find.byType(Radio<String>).first);
     await tap(find.byType(RadioListTile<String>).first);
     expect(qualityEdits, 3);
-    for (final v in [30, 60, 90, 120]) {
+    for (final v in [30, 60, 90, 120, 144]) {
       await tap(find.text('$v'));
       check(v);
     }
@@ -167,6 +167,8 @@ void main() {
     for (final name in [null, '', 'H264', 'H265', 'VP8']) {
       expect(supportsTrueColor(name), isFalse);
     }
+    expect(supportsTrueColor('H265', rext: true), isTrue);
+    expect(supportsTrueColor('H264', rext: true), isFalse);
     expect(supportsTrueColor('VP9'), isTrue);
     expect(supportsTrueColor('av1'), isTrue);
   });

@@ -923,7 +923,7 @@ Future<List<TRadioMenu<String>>> toolbarFrameRates(String id, FFI ffi,
   final current = int.tryParse(await bind.sessionGetOption(
           sessionId: sid, arg: 'rev-fps-limit') ?? '') ?? 0;
   onLoaded?.call(current);
-  const options = [0, 30, 60, 90, 120];
+  const options = [0, 30, 60, 90, 120, 144];
   final selected = options.contains(current) ? '$current' : 'custom';
   return [
     for (final fps in options)
@@ -1094,27 +1094,32 @@ TToggleMenu trueColorMenu(FFI ffi) {
   final codec = data.codecFormat?.toUpperCase() ?? '';
   final supported = pi.platformAdditions.containsKey('rev_display_hz') ||
       versionCmp(pi.version, '1.2.4') >= 0;
-  final available = supported && supportsTrueColor(codec);
+  bool rext() => bind.sessionGetToggleOptionSync(
+      sessionId: sid, arg: 'rev-rext-available');
+  final available = supported && supportsTrueColor(codec, rext: rext());
   final enabled = bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
   final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
   final zh = lang == 'cn' || lang == 'tw' || (lang.isEmpty ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : lang).startsWith('zh');
   final reason = !supported
       ? (zh ? '对端版本不支持。' : 'The remote version lacks support.')
       : codec.isEmpty ? (zh ? '正在协商编码。' : 'Negotiating codec.')
+      : !available && codec == 'H265'
+          ? (zh ? '当前连接尚未通过 H.265 双端真彩检测，可改用 VP9 或 AV1。'
+                : 'HEVC 4:4:4 is unavailable on this connection. Try VP9 or AV1.')
       : !available ? (zh ? '当前编码为 $codec。' : 'Current codec: $codec.')
       : enabled && data.chroma != '4:4:4'
           ? (zh ? '已请求真彩，等待协商。多人连接需全部支持并选择真彩。'
                 : 'Requested. All viewers must support and select true color.')
           : '';
-  final tip = zh ? '文字和图形边缘更清晰。需要 VP9 或 AV1，可能增加性能和带宽开销。$reason'
-      : 'Sharper text and graphics. Requires VP9 or AV1 and may use more CPU and bandwidth. $reason';
+  final tip = zh ? '文字和图形边缘更清晰。支持 VP9、AV1 和双方硬件支持的 H.265，可能增加算力和带宽开销。$reason'
+      : 'Sharper text and graphics. Uses VP9, AV1 or compatible HEVC hardware at both ends. May increase load and bandwidth. $reason';
   return TToggleMenu(
     actionId: kShortcutActionToggleTrueColor,
     value: enabled,
     child: optionHelpLabel('True color (4:4:4)', tip),
-    onChanged: !available ? null : (v) async {
+    onChanged: !available && !enabled ? null : (v) async {
       if (v == null || ffi.closed || sid != ffi.sessionId ||
-          !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat)) return;
+          (v && !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat, rext: rext()))) return;
       if (bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444) != v) {
         await bind.sessionToggleOption(sessionId: sid, value: kOptionI444);
         await bind.sessionChangePreferCodec(sessionId: sid);

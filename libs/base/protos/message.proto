@@ -33,6 +33,7 @@ message VideoFrame {
     EncodedVideoFrames av1s = 13;
   }
   int32 display = 14;
+  uint64 split_epoch = 15; // Reopened uni streams only, scoped to this QUIC session.
 }
 
 message DisplayInfo {
@@ -107,6 +108,7 @@ message Features {
   bool media_route_v1 = 101;
   bool primary_frames_v1 = 102;
   bool game_stream_v1 = 103;
+  bool fps144 = 104;
 }
 
 message CodecAbility {

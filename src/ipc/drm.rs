@@ -1198,7 +1198,7 @@ const _: () = assert!(
 const DRM_ACK_PLAIN: u8 = 0x01;
 const DRM_ACK_FPS_FLAG: u8 = 0x80;
 /// video_qos's ceiling; it fits the seven low bits.
-const DRM_MAX_DEMAND_FPS: u8 = 120;
+const DRM_MAX_DEMAND_FPS: u8 = 144;
 
 fn drm_ack_byte(fps: u8) -> u8 {
     if fps == 0 {
