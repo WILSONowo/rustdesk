@@ -519,8 +519,9 @@ impl VideoRenderer {
                     rgba.align() as _,
                 )
             };
+        } else {
+            return false;
         }
-        else { return false; }
         if info.notify_render_type != Some(RenderType::PixelBuffer) {
             info.notify_render_type = Some(RenderType::PixelBuffer);
             true
@@ -671,8 +672,11 @@ impl FlutterHandler {
 
     pub fn update_use_texture_render(&self) -> bool {
         let enabled = crate::ui_interface::use_texture_render();
-        self.use_texture_render.swap(enabled, Ordering::AcqRel) != enabled
-        self.display_rgbas.write().unwrap().clear();
+        let changed = self.use_texture_render.swap(enabled, Ordering::AcqRel) != enabled;
+        if changed {
+            self.display_rgbas.write().unwrap().clear();
+        }
+        changed
     }
 }
 
