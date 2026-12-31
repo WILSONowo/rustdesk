@@ -1,11 +1,27 @@
 --- a/src/ffmpeg_ram/decode.rs
 +++ b/src/ffmpeg_ram/decode.rs
-@@ -85,4 +85,15 @@
-                 ctx,
-             })
-+        }
-+    }
+@@ -9,5 +9,4 @@
+     ffmpeg_ram::{
+         ffmpeg_ram_decode, ffmpeg_ram_free_decoder, ffmpeg_ram_new_decoder, CodecInfo,
+-        AV_NUM_DATA_POINTERS,
+     },
+ };
+@@ -56,4 +55,12 @@
+ }
+
++// Lives only for the synchronous ffmpeg_ram_decode call. Each output
++// owns its planes; only the last frame from the preceding packet is reused.
++struct Sink<'a> {
++    frames: &'a mut Vec<DecodeFrame>,
++    spare: Option<DecodeFrame>,
++    invalid: bool,
++}
 +
+ pub struct Decoder {
+     codec: *mut c_void,
+@@ -88,15 +95,31 @@
+     }
+
 +    /// Drain reordered output while advancing the reference chain.
 +    pub fn decode_reference(&mut self, packet: &[u8]) -> Result<(), i32> {
 +        unsafe {
@@ -14,8 +30,119 @@
 +                self.codec, packet.as_ptr(), packet.len() as c_int, std::ptr::null(),
 +            );
 +            if ret < 0 { Err(ret) } else { Ok(()) }
-         }
++        }
++    }
++
+     pub fn decode(&mut self, packet: &[u8]) -> Result<&mut Vec<DecodeFrame>, i32> {
+         unsafe {
+-            (&mut *self.frames).clear();
++            let frames = &mut *self.frames;
++            let spare = frames.pop();
++            frames.clear();
++            let mut sink = Sink { frames, spare, invalid: false };
+             let ret = ffmpeg_ram_decode(
+                 self.codec,
+                 packet.as_ptr(),
+                 packet.len() as c_int,
+-                self.frames as *const _ as *const c_void,
+-            );
+-
+-            if ret < 0 {
++                &mut sink as *mut _ as *const c_void,
++            );
++
++            if sink.invalid {
++                Err(-1)
++            } else if ret < 0 {
+                 Err(ret)
+             } else {
+@@ -115,45 +138,46 @@
+         key: c_int,
+     ) {
+-        let frames = &mut *(obj as *mut Vec<DecodeFrame>);
+-        let datas = from_raw_parts(datas, AV_NUM_DATA_POINTERS as _);
+-        let linesizes = from_raw_parts(linesizes, AV_NUM_DATA_POINTERS as _);
+-
+-        let mut frame = DecodeFrame {
+-            pixfmt: std::mem::transmute(pixfmt),
+-            width,
+-            height,
+-            data: vec![],
+-            linesize: vec![],
+-            key: key != 0,
+-        };
+-
+-        if pixfmt == AVPixelFormat::AV_PIX_FMT_YUV420P as c_int {
+-            let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();
+-            let u = from_raw_parts(datas[1], (linesizes[1] * height / 2) as usize).to_vec();
+-            let v = from_raw_parts(datas[2], (linesizes[2] * height / 2) as usize).to_vec();
+-
+-            frame.data.push(y);
+-            frame.data.push(u);
+-            frame.data.push(v);
+-
+-            frame.linesize.push(linesizes[0]);
+-            frame.linesize.push(linesizes[1]);
+-            frame.linesize.push(linesizes[2]);
+-
+-            frames.push(frame);
++        let sink = &mut *(obj as *mut Sink<'_>);
++        if sink.invalid { return; }
++        sink.invalid = true;
++        if datas.is_null() || linesizes.is_null() || !(1..=16384).contains(&width)
++            || !(1..=16384).contains(&height) || width * height > 8192 * 4320 {
++            return;
++        }
++        let (format, count) = if pixfmt == AVPixelFormat::AV_PIX_FMT_YUV420P as c_int {
++            (AVPixelFormat::AV_PIX_FMT_YUV420P, 3)
+         } else if pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 as c_int {
+-            let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();
+-            let uv = from_raw_parts(datas[1], (linesizes[1] * height / 2) as usize).to_vec();
+-
+-            frame.data.push(y);
+-            frame.data.push(uv);
+-
+-            frame.linesize.push(linesizes[0]);
+-            frame.linesize.push(linesizes[1]);
+-
+-            frames.push(frame);
+-        } else {
+-            error!("unsupported pixfmt {}", pixfmt as i32);
+-        }
++            (AVPixelFormat::AV_PIX_FMT_NV12, 2)
++        } else { return };
++        let mut frame = sink.spare.take().unwrap_or_else(|| DecodeFrame {
++            pixfmt: format, width, height, data: Vec::new(), linesize: Vec::new(), key: key != 0,
++        });
++        frame.pixfmt = format;
++        frame.width = width;
++        frame.height = height;
++        frame.key = key != 0;
++        frame.data.resize_with(count, Vec::new);
++        frame.linesize.clear();
++        for i in 0..count {
++            let ptr = *datas.add(i);
++            let pitch = *linesizes.add(i);
++            let rows = if i == 0 { height } else { (height+1)/2 } as usize;
++            let row = if i == 0 { width } else { (width+1)/2 * if count == 2 { 2 } else { 1 } };
++            if ptr.is_null() || pitch < row || pitch > 65536 { return; }
++            let plane = &mut frame.data[i];
++            let bytes = rows * row as usize;
++            if plane.try_reserve(bytes.saturating_sub(plane.len())).is_err() { return; }
++            plane.clear();
++            if pitch == row {
++                plane.extend_from_slice(from_raw_parts(ptr, bytes));
++            } else {
++                for y in 0..rows {
++                    plane.extend_from_slice(from_raw_parts(ptr.add(y * pitch as usize), row as usize));
++                }
++            }
++            frame.linesize.push(row);
++        }
++        sink.frames.push(frame);
++        sink.invalid = false;
      }
+
 --- a/cpp/ffmpeg_ram/ffmpeg_ram_decode.cpp
 +++ b/cpp/ffmpeg_ram/ffmpeg_ram_decode.cpp
 @@ -39,4 +39,5 @@

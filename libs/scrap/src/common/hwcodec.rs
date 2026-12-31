@@ -398,9 +398,26 @@ impl HwRamDecoderImage<'_> {
         let frame = self.frame;
         let width = frame.width;
         let height = frame.height;
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height)
+            || width * height > 8192 * 4320 {
+            bail!("Invalid decoder dimensions");
+        }
+        let planes = if frame.pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 { 2 } else { 3 };
+        if frame.linesize.len() < planes || frame.data.len() < planes {
+            bail!("Missing decoder planes");
+        }
+        for i in 0..planes {
+            let rows = if i == 0 { height } else { (height + 1) / 2 };
+            let row = if i == 0 { width } else { (width + 1) / 2 * if planes == 2 { 2 } else { 1 } };
+            let stride = frame.linesize[i];
+            if stride < row || stride > 65536 || frame.data[i].len() < (stride * (rows - 1) + row) as usize {
+                bail!("Invalid decoder pitch");
+            }
+        }
         rgb.w = width as _;
         rgb.h = height as _;
-        let dst_align = rgb.align();
+        let dst_align = rgb.align().max(1);
+        if !dst_align.is_power_of_two() || dst_align > 4096 { bail!("Invalid RGB alignment"); }
         let bytes_per_row = (rgb.w * 4 + dst_align - 1) & !(dst_align - 1);
         rgb.raw.resize(rgb.h * bytes_per_row, 0);
         match frame.pixfmt {
@@ -416,9 +433,9 @@ impl HwRamDecoderImage<'_> {
                         bail!("failed to get i420 linesize, offset, length");
                     };
                     i420.resize(len_i420 as _, 0);
-                    let i420_offset_y = unsafe { i420.as_ptr().add(0) as _ };
-                    let i420_offset_u = unsafe { i420.as_ptr().add(offset_i420[0] as _) as _ };
-                    let i420_offset_v = unsafe { i420.as_ptr().add(offset_i420[1] as _) as _ };
+                    let i420_offset_y = i420.as_mut_ptr();
+                    let i420_offset_u = unsafe { i420.as_mut_ptr().add(offset_i420[0] as _) as _ };
+                    let i420_offset_v = unsafe { i420.as_mut_ptr().add(offset_i420[1] as _) as _ };
                     call_yuv!(NV12ToI420(
                         frame.data[0].as_ptr(),
                         frame.linesize[0],

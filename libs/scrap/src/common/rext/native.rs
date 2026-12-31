@@ -267,7 +267,8 @@ pub fn encoder(
             4,
         )
     });
-    let codec = if backend == 1 && fps >= 90 && w.saturating_mul(h) <= 3840 * 2160 {
+    let codec = if cfg!(feature = "rext-overlap") && backend == 1 && fps >= 90
+        && w.saturating_mul(h) <= 3840 * 2160 {
         Engine::Worker(Worker::start(open)?)
     } else {
         Engine::Direct(open()?)
