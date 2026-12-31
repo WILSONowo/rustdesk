@@ -212,8 +212,13 @@ fn mp65_processing_peaks_do_not_leak_across_windows() {
     t.frame.processing(Some(ms(9)), ms(140), Some(ms(13)), Some(ms(3)),
         Some(ms(90000)), Some(true), false);
     t.frame.processing(None, ms(10), None, None, None, None, true);
+    t.frame.processing(None, ms(1), None, None, None, None, false);
+    t.frame.viewer_color(scrap::CodecFormat::H264, 10, true);
     t.window(false);
     let w = t.report.detail.windows[0].playback.as_ref().unwrap();
+    assert_eq!(w.no_output, 1);
+    assert_eq!(t.report.detail.windows[0].codec, Some("h264"));
+    assert_eq!(t.report.detail.windows[0].pixel_path, Some("avc_joined"));
     assert_eq!((w.init_ms, w.work_ms, w.convert_ms), (Some(9), Some(140), Some(13)));
     assert_eq!((w.late, w.failures, w.submit_gap_ms), (1, 1, Some(60000)));
     assert_eq!(w.output, "pixels");

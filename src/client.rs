@@ -4432,10 +4432,10 @@ pub fn start_video_thread<F, T>(
                             match result {
                                 Ok(true) => {
                                     if let Some(t) = &timing {
-                                        if tmp_chroma.is_some() && (last_chroma != tmp_chroma || protected) {
+                                        if tmp_chroma.is_some() && (last_chroma != tmp_chroma || protected || format_changed) {
                                             let path = handler.decoder.hardware_chroma_path().unwrap_or(
                                                 if tmp_chroma == Some(Chroma::I444) {2} else {1});
-                                            t.viewer_color(path, session.get_toggle_option("i444".into()));
+                                            t.viewer_color(format, path, session.get_toggle_option("i444".into()));
                                         }
                                     }
                                     latency.record(wait, start.elapsed());
@@ -4490,7 +4490,7 @@ pub fn start_video_thread<F, T>(
                                         session.send(Data::Message(session.lc.read().unwrap().update_supported_decodings()));
                                     } else if handler.decoder.rejected_rext() {
                                         if let Some(t) = &timing {
-                                            t.viewer_color(8, session.get_toggle_option("i444".into()));
+                                            t.viewer_color(format, 8, session.get_toggle_option("i444".into()));
                                         }
                                         session.send(Data::Message(session.lc.read().unwrap().update_supported_decodings()));
                                     }

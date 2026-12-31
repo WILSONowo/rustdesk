@@ -191,6 +191,10 @@ struct Detail {
 #[derive(Default, Serialize)]
 struct Window {
     #[serde(skip_serializing_if = "Option::is_none")]
+    codec: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixel_path: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pipeline: Option<Pipeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     playback: Option<Playback>,
@@ -248,6 +252,11 @@ impl Trace {
         if force && self.pending.fps.is_none() && self.pending.ceiling.is_none() { return; }
         let mut w = std::mem::take(&mut self.pending);
         w.ms = now;
+        // Latest observed pair, read together even across an encoder switch.
+        let sample = self.frame.activity.color_sample.load(Ordering::Relaxed);
+        w.codec = ["unknown", "vp8", "vp9", "av1", "h264", "h265"].get((sample >> 8) as usize)
+            .copied().filter(|name| *name != "unknown");
+        w.pixel_path = Some(pixel_label(sample & 255)).filter(|path| !path.is_empty());
         if let Ok(mut samples) = self.frame.pipeline.try_lock() {
             w.pipeline = std::mem::take(&mut *samples).finish();
         }
@@ -425,6 +434,20 @@ pub(crate) fn capture(
     }));
 }
 
+fn color_sample(codec: scrap::CodecFormat, path: u32) -> u32 {
+    use scrap::CodecFormat::*;
+    let code = match codec { VP8 => 1, VP9 => 2, AV1 => 3, H264 => 4, H265 => 5, Unknown => 0 };
+    (code << 8) | path
+}
+
+fn pixel_label(path: u32) -> &'static str {
+    match path {
+        1 => "420", 2 => "software444", 3 => "nvenc444", 4 => "qsv444", 5 => "va444",
+        6 => "cuda_read444", 7 => "va_read444", 8 => "rext_rejected",
+        9 => "avc_main", 10 => "avc_joined", 11 => "avc_adaptive", _ => "",
+    }
+}
+
 fn codec_name(codec: scrap::CodecFormat) -> &'static str {
     use scrap::CodecFormat::*;
     match codec {
@@ -446,6 +469,7 @@ struct Playback {
     submit_gap_ms: Option<u32>,
     late: u32,
     failures: u32,
+    no_output: u32,
     mixed: bool,
     output: &'static str,
     wait_ms: Option<u32>,
@@ -460,7 +484,7 @@ struct Playback {
 impl Default for Playback {
     fn default() -> Self {
         Self { init_ms: None, work_ms: None, convert_ms: None, callback_ms: None,
-            submit_gap_ms: None, late: 0, failures: 0, mixed: false, output: "unknown", wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
+            submit_gap_ms: None, late: 0, failures: 0, no_output: 0, mixed: false, output: "unknown", wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
     }
 }
 
@@ -488,7 +512,7 @@ pub(crate) fn media_mark(attempt: u64, family: u32, stage: &'static str) {
 
 #[derive(Default)]
 struct Activity {
-    pixel_path: AtomicU32,
+    color_sample: AtomicU32,
     true_color: AtomicU32,
     control: AtomicU32,
     capture: AtomicU32,
@@ -556,6 +580,7 @@ impl Frame {
         p.submit_gap_ms = peak(p.submit_gap_ms, gap);
         if work >= Duration::from_millis(100) { p.late = (p.late + 1).min(1_000_000); }
         if error { p.failures = (p.failures + 1).min(1_000_000); }
+        else if output.is_none() { p.no_output = (p.no_output + 1).min(1_000_000); }
         if let Some(pixel) = output {
             let kind = if pixel { "pixels" } else { "texture" };
             p.output = if p.output == "unknown" || p.output == kind { kind } else { "mixed" };
@@ -577,8 +602,8 @@ impl Frame {
     pub(crate) fn has_submission(&self) -> bool {
         self.submitted.load(Ordering::Relaxed) != 0
     }
-    pub(crate) fn viewer_color(&self, path: u32, requested: bool) {
-        self.activity.pixel_path.store(path, Ordering::Relaxed);
+    pub(crate) fn viewer_color(&self, codec: scrap::CodecFormat, path: u32, requested: bool) {
+        self.activity.color_sample.store(color_sample(codec, path), Ordering::Relaxed);
         self.activity.true_color.store(if requested {2} else {1}, Ordering::Relaxed);
     }
     pub(crate) fn encoded(&self, frame: &base::message_proto::VideoFrame) {
@@ -587,7 +612,7 @@ impl Frame {
         let prev = a.encode.fetch_max(now, Ordering::Relaxed);
         if prev != 0 { a.encode_gap.fetch_max(now.saturating_sub(prev), Ordering::Relaxed); }
         if let Some(c) = SOURCE.get() {
-            a.pixel_path.store(c.pixel_path, Ordering::Relaxed);
+            a.color_sample.store(color_sample(scrap::CodecFormat::from(frame), c.pixel_path), Ordering::Relaxed);
             a.true_color.store(if c.true_color {2} else {1}, Ordering::Relaxed);
             a.capture.fetch_max(now.saturating_sub(elapsed(c.at)).max(1), Ordering::Relaxed);
         }
@@ -799,11 +824,7 @@ impl Trace {
         let age = |v: u32| r.duration_ms.saturating_sub(v).min(60000);
         if r.stages.login.is_some() {
             r.detail.health = Some(Health {
-                pixel_path: match a.pixel_path.load(Ordering::Relaxed) {
-                    1=>"420", 2=>"software444", 3=>"nvenc444", 4=>"qsv444", 5=>"va444",
-                    6=>"cuda_read444", 7=>"va_read444", 8=>"rext_rejected",
-                    9=>"avc_main", 10=>"avc_joined", 11=>"avc_adaptive", _=>"",
-                },
+                pixel_path: pixel_label(a.color_sample.load(Ordering::Relaxed) & 255),
                 true_color: match a.true_color.load(Ordering::Relaxed) {1=>Some(false), 2=>Some(true), _=>None},
                 control_ms: read(&a.control).map(age),
                 capture_ms: read(&a.capture).map(age),
