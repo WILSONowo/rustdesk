@@ -2810,10 +2810,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(misc::Union::SwitchDisplay(s)) => {
-                        self.handler.handle_peer_switch_display(&s);
                         if let Some(thread) = self.video_threads.get_mut(&(s.display as usize)) {
+                            thread.video_queue.write().unwrap().invalidate();
+                            // A key normally follows SwitchDisplay. Reuse the reference
+                            // repair timer only when a delta actually arrives first.
+                            thread.fps_control.missing_reference = Some(Instant::now() - Duration::from_secs(1));
                             thread.video_sender.send(MediaData::Reset("display")).ok();
                         }
+                        self.handler.handle_peer_switch_display(&s);
 
                         let mut scale = 1.0;
                         if let Some(pi) = &self.handler.lc.read().unwrap().peer_info {
@@ -3830,7 +3834,7 @@ struct VideoThread {
 
 impl Drop for VideoThread {
     fn drop(&mut self) {
-        // since channels are buffered, messages sent before the disconnect will still be properly received.
+        self.video_queue.write().unwrap().invalidate();
         *self.discard_queue.write().unwrap() = true;
     }
 }

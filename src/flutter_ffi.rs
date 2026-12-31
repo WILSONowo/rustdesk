@@ -1306,9 +1306,10 @@ pub fn main_set_local_option(key: String, value: String) {
             if !is_render_target(&session) {
                 continue;
             }
-            session.push_event("use_texture_render", &session_event, &[]);
-            session.use_texture_render_changed();
-            session.ui_handler.update_use_texture_render();
+            if session.ui_handler.update_use_texture_render() {
+                session.push_event("use_texture_render", &session_event, &[]);
+                session.use_texture_render_changed();
+            }
         }
     }
     if is_d3d_render_key {

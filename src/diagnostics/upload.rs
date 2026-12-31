@@ -186,6 +186,21 @@ async fn worker() {
             }
             let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&body) else { break false };
             let Some(d) = json["detail"].as_object_mut() else { break false };
+            let mut trimmed = false;
+            if let Some(windows) = d.get_mut("windows").and_then(|v| v.as_array_mut()) {
+                for window in windows {
+                    if let Some(p) = window.get_mut("playback").and_then(|v| v.as_object_mut()) {
+                        for field in ["queue_p95", "work_p95", "convert_p95", "submit_p95", "gap_p95", "display_resets", "render_resets", "format_resets"] {
+                            trimmed |= p.remove(field).is_some();
+                        }
+                    }
+                }
+            }
+            if trimmed {
+                if !confirmed(generation).await { break false; }
+                body = json.to_string().into_bytes();
+                continue;
+            }
             if d.remove("health").is_none() && d.remove("media").is_none() { break false; }
             d.remove("media");
             d.remove("reasons");

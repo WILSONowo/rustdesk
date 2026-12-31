@@ -183,8 +183,52 @@ pub(super) fn probe(encode: bool) -> i32 {
     0
 }
 
+// No device pointer or borrowed surface ever leaves its creating thread.
+type Job = (Vec<u8>, i64, u32);
+type Packet = ResultType<(Bytes, bool, Duration)>;
+struct Worker {
+    input: std::sync::mpsc::SyncSender<Job>,
+    output: std::sync::mpsc::Receiver<(Vec<u8>, Packet)>,
+}
+impl Worker {
+    fn start(open: impl FnOnce() -> ResultType<Codec> + Send + 'static) -> ResultType<Self> {
+        let (input, jobs) = std::sync::mpsc::sync_channel::<Job>(1);
+        let (packets, output) = std::sync::mpsc::sync_channel(1);
+        let (ready, init) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new().name("rext-encode".into()).spawn(move || {
+            let Ok(mut codec) = open() else { return };
+            if ready.send(()).is_err() { return; }
+            while let Ok((planes, pts, kb)) = jobs.recv() {
+                let begin = Instant::now();
+                let packet = codec.encode(&planes, pts, kb)
+                    .map(|(data, key)| (Bytes::copy_from_slice(data), key, begin.elapsed()));
+                if packets.send((planes, packet)).is_err() { break; }
+            }
+        })?;
+        init.recv_timeout(Duration::from_secs(3)).map_err(|_| anyhow!(ENCODE_NEED_SWITCH))?;
+        Ok(Self { input, output })
+    }
+    fn run(&self, planes: &mut Vec<u8>, pts: i64, kb: u32, deadline: Instant,
+           prefetch: &mut dyn FnMut()) -> Packet {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        self.input.try_send((std::mem::take(planes), pts, kb)).map_err(|_| anyhow!(ENCODE_NEED_SWITCH))?;
+        let response = match self.output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Err(Timeout) => {
+                prefetch();
+                self.output.recv_timeout(Duration::from_millis(500))
+            }
+            other => other,
+        };
+        let (data, result) = response.map_err(|_| anyhow!(ENCODE_NEED_SWITCH))?;
+        *planes = data;
+        result
+    }
+}
+
+enum Engine { Direct(Codec), Worker(Worker) }
+
 struct RextEncoder {
-    codec: Codec,
+    codec: Engine,
     width: usize,
     height: usize,
     kb: u32,
@@ -212,7 +256,7 @@ pub fn encoder(
     }
     let fps = fps.clamp(5, 144);
     let kb = RextEncoder::rate(w, h, quality, fps);
-    let codec = Codec::wrap(unsafe {
+    let open = move || Codec::wrap(unsafe {
         rev_encoder(
             backend,
             w as _,
@@ -222,7 +266,12 @@ pub fn encoder(
             gop.unwrap_or(240) as _,
             4,
         )
-    })?;
+    });
+    let codec = if backend == 1 && fps >= 90 && w.saturating_mul(h) <= 3840 * 2160 {
+        Engine::Worker(Worker::start(open)?)
+    } else {
+        Engine::Direct(open()?)
+    };
     let cfg = EncoderCfg::HWRAM(crate::hwcodec::HwRamEncoderConfig {
         width: w,
         height: h,
@@ -257,27 +306,24 @@ impl EncoderApi for RextEncoder {
         bail!("RExt needs an explicit frame rate")
     }
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame> {
-        let started = Instant::now();
-        let (bytes, key) = self.codec.encode(frame.yuv()?, ms, self.kb)?;
-        if (self.first || key) && (!key || super::policy::idr(bytes) != Some(true)) {
-            bail!(ENCODE_NEED_SWITCH)
+        match &mut self.codec {
+            Engine::Direct(codec) => {
+                let started = Instant::now();
+                let (data, key) = codec.encode(frame.yuv()?, ms, self.kb)?;
+                let packet = (Bytes::copy_from_slice(data), key, started.elapsed());
+                self.finish(packet, ms)
+            }
+            Engine::Worker(_) => self.encode_owned(&mut frame.yuv()?.to_vec(), ms, Instant::now(), &mut || {}),
         }
-        if !key && self.budget.overloaded(self.fps, started.elapsed()) {
-            bail!(ENCODE_NEED_SWITCH)
-        }
-        self.first = false;
-        let mut v = VideoFrame::new();
-        v.set_h265s(EncodedVideoFrames {
-            frames: vec![EncodedVideoFrame {
-                data: Bytes::copy_from_slice(bytes),
-                pts: ms,
-                key,
-                ..Default::default()
-            }]
-            .into(),
-            ..Default::default()
-        });
-        Ok(v)
+    }
+    fn overlaps_capture(&self) -> bool { matches!(self.codec, Engine::Worker(_)) }
+    fn encode_owned(&mut self, planes: &mut Vec<u8>, ms: i64, deadline: Instant,
+                    prefetch: &mut dyn FnMut()) -> ResultType<VideoFrame> {
+        let Engine::Worker(worker) = &self.codec else {
+            return self.encode_to_message(EncodeInput::YUV(planes), ms);
+        };
+        let packet = worker.run(planes, ms, self.kb, deadline, prefetch)?;
+        self.finish(packet, ms)
     }
     fn yuvfmt(&self) -> EncodeYuvFormat {
         let n = self.width * self.height;
@@ -313,6 +359,30 @@ impl EncoderApi for RextEncoder {
     fn disable(&self) {
         super::revoke(true)
     }
+}
+impl RextEncoder {
+    fn finish(&mut self, (bytes, key, cost): (Bytes, bool, Duration), ms: i64) -> ResultType<VideoFrame> {
+        if (self.first || key) && (!key || super::policy::idr(&bytes) != Some(true)) {
+            bail!(ENCODE_NEED_SWITCH)
+        }
+        if !key && self.budget.overloaded(self.fps, cost) {
+            bail!(ENCODE_NEED_SWITCH)
+        }
+        self.first = false;
+        let mut v = VideoFrame::new();
+        v.set_h265s(EncodedVideoFrames {
+            frames: vec![EncodedVideoFrame {
+                data: bytes,
+                pts: ms,
+                key,
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        });
+        Ok(v)
+    }
+
 }
 
 #[derive(Default)]

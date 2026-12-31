@@ -123,17 +123,11 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     if data.is_null() || len < size || size > isize::MAX as usize {return}
     let Ok(mut raw) = VIDEO_RAW.lock() else {return};
     if !raw.enable {return}
-    raw.dimensions=(w,h);
-    if stride==w*4 {
-        raw.update(data,size);
-    } else {
-        let src=unsafe { std::slice::from_raw_parts(data,size) };
-        raw.data.clear();
-        for line in src.chunks(stride) {
-            raw.data.extend_from_slice(&line[..w*4]);
-        }
-        raw.ready=true;
-        raw.last_update=Instant::now();
+    let src = unsafe { std::slice::from_raw_parts(data, size) };
+    if crate::pack_rows(src, 0, stride, w * 4, h, &mut raw.data) {
+        raw.dimensions = (w,h);
+        raw.ready = true;
+        raw.last_update = Instant::now();
     }
 }
 

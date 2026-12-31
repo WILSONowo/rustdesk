@@ -64,6 +64,14 @@ pub trait EncoderApi {
 
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame>;
 
+    // Only owned planes can cross this boundary. The capture thread may
+    // acquire one later input when the current hardware call runs long.
+    fn overlaps_capture(&self) -> bool { false }
+    fn encode_owned(&mut self, planes: &mut Vec<u8>, ms: i64, _deadline: Instant,
+                    _prefetch: &mut dyn FnMut()) -> ResultType<VideoFrame> {
+        self.encode_to_message(EncodeInput::YUV(planes), ms)
+    }
+
     fn chroma_due(&self) -> bool { false }
     fn yuvfmt(&self) -> EncodeYuvFormat;
 

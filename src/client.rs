@@ -4283,20 +4283,25 @@ fn mp65_never_reuse_an_observation_after_server_change_or_slow_dial() {
 
 // Decode the full reference chain, but avoid submitting superseded surfaces.
 // Even under continuous pressure keep submitting fresh pictures.
-fn defer_rgb(depth: usize, protected: bool, wait: Duration, since: Option<Duration>) -> bool {
-    !protected && depth >= 2 && wait >= Duration::from_millis(50)
-        && since.is_some_and(|d| d < Duration::from_millis(25))
+fn defer_rgb(depth: usize, protected: bool, wait: Duration, since: Option<Duration>, hz: usize) -> bool {
+    if protected || depth == 0 { return false; }
+    let tick = Duration::from_nanos(1_000_000_000 / hz.clamp(5, 144) as u64);
+    // Coalesce obsolete conversions only. Flutter/compositor owns presentation;
+    // no extra sleep or second FPS limiter. Never suppress the final picture.
+    wait >= tick * 2 && since.is_some_and(|age| age < tick)
 }
 
 #[test]
-fn mp65_decode_without_rgb_only_for_replaced_pictures() {
-    let ms = Duration::from_millis;
-    assert!(defer_rgb(2, false, ms(55), Some(ms(10))));
-    assert!(!defer_rgb(20, false, ms(55), None));
-    assert!(!defer_rgb(20, true, ms(100), Some(ms(1))));
-    assert!(!defer_rgb(1, false, ms(100), Some(ms(1))));
-    assert!(!defer_rgb(20, false, ms(100), Some(ms(25))));
-    assert!(!defer_rgb(20, false, ms(49), Some(ms(1))));
+fn mp78_defer_only_superseded_outputs_inside_one_refresh() {
+    for rate in [5, 30, 60, 75, 90, 120, 144] {
+        let tick = Duration::from_nanos(1_000_000_000 / rate as u64);
+        assert!(defer_rgb(1, false, tick*2, Some(tick/2), rate));
+        assert!(!defer_rgb(0, false, tick*3, Some(tick/2), rate));
+        assert!(!defer_rgb(5, true, tick*3, Some(tick/2), rate));
+        assert!(!defer_rgb(5, false, tick*3, None, rate));
+        assert!(!defer_rgb(5, false, tick*3, Some(tick), rate));
+        assert!(!defer_rgb(5, false, tick, Some(tick/2), rate));
+    }
 }
 
 /// Each wake token belongs to one picture. A wake from a replaced GOP
@@ -4305,8 +4310,16 @@ fn mp65_decode_without_rgb_only_for_replaced_pictures() {
 pub struct VideoQueue {
     frames: std::collections::VecDeque<(VideoFrame, std::time::Instant)>,
     next: u64,
+    generation: u64,
 }
 impl VideoQueue {
+    // A screen number may be reused across privacy/output changes. Never
+    // infer continuity from dimensions or from the next wake token.
+    fn invalidate(&mut self) {
+        self.frames.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     fn len(&self) -> usize { self.frames.len() }
 
     fn push(&mut self, frame: VideoFrame, key: bool, recording: bool) -> Option<u64> {
@@ -4343,6 +4356,35 @@ fn mp7_replacement_preserves_recording_and_wake_order() {
     for n in [fresh, delta, recorded] { assert!(q.take(n).is_some()); }
 }
 
+#[test]
+fn mp78_borrowed_rows_validate_before_copy() {
+    let mut v = Vec::new();
+    assert!(scrap::pack_rows(&[1,2,3,0,4,5],1,3,2,2,&mut v));
+    assert_eq!(v,[2,3,4,5]);
+    for (start, pitch) in [(0,1), (1,4), (usize::MAX,2), (1,usize::MAX)] {
+        assert!(!scrap::pack_rows(&[1;6],start,pitch,2,2,&mut v));
+        assert_eq!(v,[2,3,4,5]);
+    }
+    assert!(scrap::pack_rows(&[0,1,2,3],0,2,2,2,&mut v));
+    assert_eq!(v,[0,1,2,3]);
+}
+
+#[test]
+fn mp78_screen_epoch_invalidates_pending_even_during_recording() {
+    let mut q = VideoQueue::default();
+    for _ in 0..100 {
+        let old = q.push(VideoFrame::new(), true, true).unwrap();
+        let generation = q.generation;
+        q.take(old).unwrap();
+        let pending = q.push(VideoFrame::new(), false, true).unwrap();
+        q.invalidate();
+        let fresh = q.push(VideoFrame::new(), true, false).unwrap();
+        assert_ne!(generation, q.generation);
+        assert!(q.take(pending).is_none());
+        assert!(q.take(fresh).is_some());
+    }
+}
+
 /// Start video thread.
 ///
 /// # Arguments
@@ -4372,17 +4414,20 @@ pub fn start_video_thread<F, T>(
         sync_cpu_usage();
         get_hwcodec_config();
         let mut video_handler = None;
+        let mut reset_pending: Option<&'static str> = None;
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
         let mut last_submit: Option<std::time::Instant> = None;
-        let mut backlog_since: Option<std::time::Instant> = None;
+        let display_rate = session.lc.read().unwrap().custom_fps.clone();
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
                     MediaData::VideoQueue(seq) => {
-                        let Some((vf, queued)) = video_queue.write().unwrap().take(seq) else {
-                            continue;
+                        let (vf, queued, generation) = {
+                            let mut q = video_queue.write().unwrap();
+                            let Some((vf, queued)) = q.take(seq) else { continue };
+                            (vf, queued, q.generation)
                         };
                         if crate::video_timing::starts_group(&vf) {
                             *discard_queue.write().unwrap() = false;
@@ -4406,27 +4451,33 @@ pub fn start_video_thread<F, T>(
                         if let Some(handler) = video_handler.as_mut() {
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
+                            // Coalesce renderer/display changes before the next picture.
+                            // Recreate directly in the incoming format, never twice.
+                            if let Some(reason) = reset_pending.take() {
+                                if let Some(t) = &timing { t.decoder_reset(reason); }
+                                handler.reset(Some(format));
+                                last_submit = None;
+                                last_chroma = None;
+                            }
                             let format_changed = handler.decoder.format() != format;
+                            if format_changed { if let Some(t) = &timing { t.decoder_reset("format"); } }
                             let protected = format_changed || is_view_camera || crate::video_timing::payload(&vf).1;
                             let wait = start.saturating_duration_since(queued);
                             let depth = video_queue.read().unwrap().len();
                             let protect = protected || handler.record || handler.first_frame;
                             let since = last_submit.map(|t| t.elapsed());
-                            if depth == 0 || protect || !handler.decoder.using_rext() {
-                                backlog_since = None;
-                            }
-                            let lagging = !protect && depth > 0 && handler.decoder.using_rext()
-                                && backlog_since.get_or_insert(start).elapsed() >= Duration::from_millis(500);
-                            handler.decoder.skip_rgb = defer_rgb(depth, protect, wait, since)
-                                || (lagging && wait >= Duration::from_millis(16)
-                                    && since.is_some_and(|d| d < Duration::from_millis(16)));
+                            handler.decoder.skip_rgb = depth > 0 && defer_rgb(depth, protect, wait, since,
+                                display_rate.lock().unwrap().unwrap_or(60));
                             let init = opening.then(|| start.elapsed());
                             let work_start = std::time::Instant::now();
                             let result = handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
                             let work = work_start.elapsed();
+                            if video_queue.read().unwrap().generation != generation {
+                                continue;
+                            }
                             if !matches!(result, Ok(true)) {
                                 if let Some(t) = &timing {
-                                    t.processing(init, work, None, None, None, None, result.is_err());
+                                    t.processing(wait, init, work, None, None, None, None, result.is_err());
                                 }
                             }
                             match result {
@@ -4440,8 +4491,11 @@ pub fn start_video_thread<F, T>(
                                     }
                                     latency.record(wait, start.elapsed());
                                     let since = last_submit.map(|t| t.elapsed());
-                                    let skip = handler.decoder.rgb_deferred
-                                        || (!handler.record && video_queue.read().unwrap().superseded(seq));
+                                    let skip = {
+                                        let q = video_queue.read().unwrap();
+                                        generation != q.generation || handler.decoder.rgb_deferred
+                                            || (!handler.record && q.superseded(seq))
+                                    };
                                     let callback = std::time::Instant::now();
                                     if !skip { last_submit = Some(callback); }
                                     video_callback(
@@ -4453,7 +4507,7 @@ pub fn start_video_thread<F, T>(
                                     );
                                     if let Some(t) = &timing {
                                         let conversion = handler.decoder.conversion;
-                                        t.processing(init, work.saturating_sub(conversion.unwrap_or_default()),
+                                        t.processing(wait, init, work.saturating_sub(conversion.unwrap_or_default()),
                                             conversion, (!skip).then(|| callback.elapsed()),
                                             since.filter(|_| !skip), Some(pixelbuffer), false);
                                     }
@@ -4528,8 +4582,8 @@ pub fn start_video_thread<F, T>(
                     }
                     MediaData::Reset(reason) => {
                         log::debug!("Decoder reset requested: {reason}");
-                        if let Some(handler) = video_handler.as_mut() {
-                            handler.reset(None);
+                        if video_handler.is_some() {
+                            reset_pending = Some(reason);
                         }
                     }
                     MediaData::RecordScreen(start) => {

@@ -481,6 +481,8 @@ fn read_linear_dmabuf(
         Some(m) => (m.get_stride()[0].max(0) as usize, m.get_offset()[0]),
         None => (w * 4, 0),
     };
+    let Some(start) = mem.get_offset().checked_add(plane_offset) else { return Ok(false) };
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || w*h > 4096*8192 { return Ok(false); }
     // Map only what the dmabuf holds, so a bad stride or offset is an error, not a SIGBUS.
     let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
     if size <= 0 {
@@ -516,7 +518,6 @@ fn read_linear_dmabuf(
     };
     let copied = sync(DMA_BUF_SYNC_READ).and_then(|_| {
         let src = unsafe { std::slice::from_raw_parts(map as *const u8, len) };
-        let start = mem.get_offset() + plane_offset;
         let packed = pack_rows(src, start, stride, w * 4, h, out);
         if !packed {
             // Caps can carry a new size while the buffer is still from the old allocation,
@@ -545,32 +546,7 @@ fn read_linear_dmabuf(
     copied
 }
 
-/// Copy `h` rows of `row_len` bytes that start `stride` bytes apart at `start` into `out`.
-/// Returns false, with `out` unchanged, when the rows do not fit in `src`.
-fn pack_rows(
-    src: &[u8],
-    start: usize,
-    stride: usize,
-    row_len: usize,
-    h: usize,
-    out: &mut Vec<u8>,
-) -> bool {
-    // Checked: stride and offset come from the compositor, and a wrapped sum would pass the guard.
-    let end = stride
-        .checked_mul(h.saturating_sub(1))
-        .and_then(|n| n.checked_add(start))
-        .and_then(|n| n.checked_add(row_len));
-    if stride < row_len || end.map_or(true, |end| end > src.len()) {
-        return false;
-    }
-    out.clear();
-    out.reserve(row_len * h);
-    for y in 0..h {
-        let row = start + y * stride;
-        out.extend_from_slice(&src[row..row + row_len]);
-    }
-    true
-}
+use crate::pack_rows;
 
 /// Whether a `VideoCropMeta` rectangle `(x, y, width, height)` lies inside a `w` x `h` frame.
 fn crop_fits((x, y, crop_w, crop_h): (u32, u32, u32, u32), w: usize, h: usize) -> bool {

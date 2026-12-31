@@ -124,6 +124,9 @@ int rev_encode(RevCodec *c, const uint8_t *data, size_t size, int64_t pts, int k
     if (ret<0) return ret;
     ret=avcodec_receive_packet(c->ctx,c->pkt);
     if (ret<0) return ret;
+    // The immediate-output contract cannot associate a delayed packet
+    // with the current input. Re-negotiate rather than mislabelling it.
+    if (c->pkt->pts != pts) return -3;
     *bytes=c->pkt->data;
     *key=(c->pkt->flags & AV_PKT_FLAG_KEY)!=0;
     return c->pkt->size;

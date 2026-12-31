@@ -520,6 +520,7 @@ impl VideoRenderer {
                 )
             };
         }
+        else { return false; }
         if info.notify_render_type != Some(RenderType::PixelBuffer) {
             info.notify_render_type = Some(RenderType::PixelBuffer);
             true
@@ -539,11 +540,13 @@ impl VideoRenderer {
         let Some(info) = opt_info else {
             return false;
         };
-        if info.gpu_output_ptr == usize::default() {
+        if info.gpu_output_ptr == usize::default() || texture.is_null() {
             return false;
         }
         if let Some(func) = &self.on_texture_func {
             unsafe { func(info.gpu_output_ptr as _, texture) };
+        } else {
+            return false;
         }
         if info.notify_render_type != Some(RenderType::Texture) {
             info.notify_render_type = Some(RenderType::Texture);
@@ -666,9 +669,9 @@ impl FlutterHandler {
         serde_json::ser::to_string(&msg_vec).unwrap_or("".to_owned())
     }
 
-    pub fn update_use_texture_render(&self) {
-        self.use_texture_render
-            .store(crate::ui_interface::use_texture_render(), Ordering::Relaxed);
+    pub fn update_use_texture_render(&self) -> bool {
+        let enabled = crate::ui_interface::use_texture_render();
+        self.use_texture_render.swap(enabled, Ordering::AcqRel) != enabled
         self.display_rgbas.write().unwrap().clear();
     }
 }

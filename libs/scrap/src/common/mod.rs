@@ -176,6 +176,25 @@ impl Default for AdapterDevice {
     }
 }
 
+/// Copy a borrowed, linear frame into a reusable packed buffer. Reject a
+/// truncated last row or overflow before touching the last good image.
+pub fn pack_rows(src: &[u8], start: usize, stride: usize, row: usize, height: usize,
+                 out: &mut Vec<u8>) -> bool {
+    if row == 0 || height == 0 || stride < row { return false; }
+    let Some(end) = stride.checked_mul(height - 1).and_then(|n| n.checked_add(start))
+        .and_then(|n| n.checked_add(row)) else { return false };
+    let Some(rows) = src.get(start..end) else { return false };
+    let bytes = height * row; // bounded by rows.len()
+    if out.try_reserve(bytes.saturating_sub(out.len())).is_err() { return false; }
+    out.clear();
+    if stride == row {
+        out.extend_from_slice(rows);
+    } else {
+        for line in rows.chunks(stride) { out.extend_from_slice(&line[..row]); }
+    }
+    true
+}
+
 pub trait TraitPixelBuffer {
     fn data(&self) -> &[u8];
 

@@ -855,6 +855,9 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
     let mut would_block_count = 0u32;
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
+    // Owned I444 planes only, never a borrowed capture or a texture handle.
+    let mut ahead = Vec::new();
+    let mut pending: Option<(Instant, Duration, Duration)> = None;
     let mut repeat_encode_counter = 0;
     let repeat_encode_max = 10;
     let mut encode_fail_counter = 0;
@@ -954,6 +957,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
             sp.single_native_sender()
         } else { None };
         let pressure = sender.as_ref().is_some_and(|tx| tx.backlogged(display_idx, spf, encoder.bitrate()));
+        if pressure { pending = None; }
         if pressure && encoder_warmed_up && !first_frame && !sp.is_option_true(OPTION_REFRESH) {
             std::thread::sleep(spf.min(Duration::from_millis(8)));
             continue;
@@ -1005,17 +1009,22 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
         let grab_start = Instant::now();
         #[cfg(windows)]
         let poll = if standby.is_some() { poll.min(Duration::from_millis(16)) } else { poll };
-        let res = match c.frame(poll) {
+        let prepared = pending.take().filter(|(at, _, _)| {
+            sender.is_some() && at.elapsed() < spf * 2
+                && !SCREENSHOTS.lock().unwrap().contains_key(&(vs.source, display_idx))
+        });
+        let current = if prepared.is_some() { Ok(None) } else { c.frame(poll).map(Some) };
+        let res = match current {
             #[cfg(windows)]
-            Ok(frame) if standby.is_some() && !frame.valid() => Err(std::io::Error::from(WouldBlock)),
-            Ok(frame) => {
+            Ok(Some(frame)) if standby.is_some() && !frame.valid() => Err(std::io::Error::from(WouldBlock)),
+            Ok(raw) => {
                 #[cfg(windows)]
                 if layout_changed() {
                     return Ok(());
                 }
                 repeat_encode_counter = 0;
                 let grab = grab_start.elapsed();
-                if frame.valid() {
+                if raw.as_ref().is_none_or(|f| f.valid()) {
                     #[cfg(windows)]
                     {
                         timings.1 = timings.1.saturating_add(1);
@@ -1029,10 +1038,10 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         }
                     }
                     let screenshot_key = (vs.source, display_idx);
-                    let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
+                    let screenshot = raw.as_ref().and_then(|_| SCREENSHOTS.lock().unwrap().remove(&screenshot_key));
                     if let Some(mut screenshot) = screenshot {
                         let restore_vram = screenshot.restore_vram;
-                        let (msg, w, h, data) = match &frame {
+                        let (msg, w, h, data) = match raw.as_ref().unwrap() {
                             scrap::Frame::PixelBuffer(f) => match get_rgba_from_pixelbuf(f) {
                                 Ok(rgba) => ("".to_owned(), f.width(), f.height(), rgba),
                                 Err(e) => {
@@ -1076,16 +1085,48 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                     }
 
                     let convert_start = Instant::now();
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let (frame, pts, grab, conversion) = if let Some((at, grab, conversion)) = prepared {
+                        std::mem::swap(&mut yuv, &mut ahead);
+                        (EncodeInput::YUV(&yuv), at.duration_since(start).as_millis() as i64, grab, conversion)
+                    } else {
+                        let frame = raw.as_ref().unwrap().to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                        (frame, ms, grab, convert_start.elapsed())
+                    };
                     if vs.source.is_monitor() {
-                        crate::diagnostics::sampled_frame(gdi_sample, grab, convert_start.elapsed());
+                        crate::diagnostics::sampled_frame(gdi_sample, grab, conversion);
                     }
                     static_refresh.on_frame(&frame);
+                    let overlap = encoder.overlaps_capture() && sender.is_some()
+                        && encoder_warmed_up && spf <= Duration::from_millis(12)
+                        && matches!(&frame, EncodeInput::YUV(_));
+                    let encode_start = Instant::now();
+                    let encoded = if overlap {
+                        drop(frame);
+                        drop(raw);
+                        let mut format = Some(encoder.yuvfmt());
+                        encoder.encode_owned(&mut yuv, pts, now + spf, &mut || {
+                            // Only run after the next capture deadline, while a
+                            // packet is outstanding. No extra timer or read wait.
+                            if !sp.ok() || sp.is_option_true(OPTION_REFRESH) { return; }
+                            #[cfg(windows)]
+                            if layout_changed() || gdi_sample { return; }
+                            let at = Instant::now();
+                            if let (Some(format), Ok(next)) = (format.take(), c.frame(Duration::ZERO)) {
+                                let grab = at.elapsed();
+                                let convert = Instant::now();
+                                if next.valid() && matches!(next.to(format, &mut ahead, &mut mid_data), Ok(EncodeInput::YUV(_))) {
+                                    pending = Some((at, grab, convert.elapsed()));
+                                }
+                            }
+                        })
+                    } else {
+                        encoder.encode_to_message(frame, pts)
+                    };
                     let result = handle_one_frame(
                         display_idx,
                         &sp,
-                        frame,
-                        ms,
+                        encoded,
+                        encode_start,
                         &mut encoder,
                         recorder.clone(),
                         &mut encode_fail_counter,
@@ -1094,6 +1135,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
+                    if result.send_conn_ids.is_empty() { pending = None; }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
@@ -1184,8 +1226,9 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                     }
                 }
                 if encoder.chroma_due() && !pressure && !sp.is_option_true(OPTION_REFRESH) {
-                    let ids = handle_one_frame(display_idx, &sp, EncodeInput::RepeatChroma,
-                        ms, &mut encoder, recorder.clone(), &mut encode_fail_counter,
+                    let begin = Instant::now();
+                    let ids = handle_one_frame(display_idx, &sp, encoder.encode_to_message(EncodeInput::RepeatChroma, ms),
+                        begin, &mut encoder, recorder.clone(), &mut encode_fail_counter,
                         &mut first_frame, &mut encoder_warmed_up, capture_width, capture_height)?.send_conn_ids;
                     frame_controller.set_send(now, ids);
                     send_counter += 1;
@@ -1194,11 +1237,12 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
                     // yun.len() > 0 means the frame is not texture.
                     if repeat_encode_counter < repeat_encode_max {
                         repeat_encode_counter += 1;
+                        let begin = Instant::now();
                         let send_conn_ids = handle_one_frame(
                             display_idx,
                             &sp,
-                            EncodeInput::YUV(&yuv),
-                            ms,
+                            encoder.encode_to_message(EncodeInput::YUV(&yuv), ms),
+                            begin,
                             &mut encoder,
                             recorder.clone(),
                             &mut encode_fail_counter,
@@ -1618,8 +1662,8 @@ fn refresh_allowed(unfed: bool, warmed_up: bool, latency_free: bool) -> bool {
 fn handle_one_frame(
     display: usize,
     sp: &GenericService,
-    frame: EncodeInput,
-    ms: i64,
+    encoded: ResultType<VideoFrame>,
+    encode_start: Instant,
     encoder: &mut Encoder,
     recorder: Arc<Mutex<Option<Recorder>>>,
     encode_fail_counter: &mut usize,
@@ -1641,8 +1685,7 @@ fn handle_one_frame(
     let mut vpx_no_output = false;
     let first = *first_frame;
     *first_frame = false;
-    let encode_start = Instant::now();
-    match encoder.encode_to_message(frame, ms) {
+    match encoded {
         Ok(mut vf) => {
             crate::diagnostics::encoded_cost(encode_start.elapsed());
             *encode_fail_counter = 0;
@@ -2000,7 +2043,7 @@ fn mp77_privacy_refresh_preserves_decoder_until_output_or_subscriber_changes() {
     let msg = Arc::new(Message::new());
     state.bind(&output);
     assert!(state.needs_announcement(1, 1, &msg));
-    for _ in 0..83 {
+    for _ in 0..1000 {
         state.bind(&output);
         assert!(!state.needs_announcement(1, 1, &msg));
     }
@@ -2009,9 +2052,11 @@ fn mp77_privacy_refresh_preserves_decoder_until_output_or_subscriber_changes() {
     let mut moved = Message::new();
     moved.set_misc(Misc::new());
     assert!(state.needs_announcement(2, 2, &Arc::new(moved.clone())));
-    output.epoch += 1;
-    state.bind(&output);
-    assert!(state.needs_announcement(2, 2, &Arc::new(moved.clone())));
+    for _ in 0..100 {
+        output.epoch += 1;
+        state.bind(&output);
+        assert!(state.needs_announcement(2, 2, &Arc::new(moved.clone())));
+    }
     output.name.push('B');
     state.bind(&output);
     assert!(state.needs_announcement(2, 2, &Arc::new(moved)));

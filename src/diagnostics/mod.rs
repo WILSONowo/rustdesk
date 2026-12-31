@@ -263,7 +263,10 @@ impl Trace {
         if self.report.role == "viewer" {
             let mut v = self.frame.playback.lock().unwrap();
             w.no_frame_ms = self.last_frame.map(|last| now.saturating_sub(last));
-            w.playback = Some(std::mem::take(&mut *v));
+            let mut sample = std::mem::take(&mut *v);
+            let tails = std::array::from_fn(|i| sample.observed[i].then(|| sample.hist[i].percentile(95)));
+            [sample.queue_p95, sample.work_p95, sample.convert_p95, sample.submit_p95, sample.gap_p95] = tails;
+            w.playback = Some(sample);
         }
         self.window_ms = now;
         w.path = self.report.route;
@@ -462,6 +465,27 @@ fn codec_name(codec: scrap::CodecFormat) -> &'static str {
 
 #[derive(Serialize)]
 struct Playback {
+    #[serde(skip)]
+    hist: [crate::video_timing::Histogram;5],
+    #[serde(skip)]
+    observed: [bool;5],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_p95: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_p95: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    convert_p95: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submit_p95: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap_p95: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_resets: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    render_resets: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format_resets: Option<u32>,
+
     init_ms: Option<u32>,
     work_ms: Option<u32>,
     convert_ms: Option<u32>,
@@ -483,7 +507,9 @@ struct Playback {
 }
 impl Default for Playback {
     fn default() -> Self {
-        Self { init_ms: None, work_ms: None, convert_ms: None, callback_ms: None,
+        Self { hist: Default::default(), observed: [false;5],
+            queue_p95: None, work_p95: None, convert_p95: None, submit_p95: None, gap_p95: None, display_resets: None, render_resets: None, format_resets: None,
+            init_ms: None, work_ms: None, convert_ms: None, callback_ms: None,
             submit_gap_ms: None, late: 0, failures: 0, no_output: 0, mixed: false, output: "unknown", wait_ms: None, decode_ms: None, media_rtt: None, received: 0, decoded: 0, submitted: 0, skipped: 0, mode: "standard" }
     }
 }
@@ -566,13 +592,29 @@ impl Frame {
 
     pub(crate) fn authenticated(&self) { self.mark(&self.authenticated); }
 
-    pub(crate) fn processing(&self, init: Option<Duration>, work: Duration,
+    pub(crate) fn decoder_reset(&self, reason: &str) {
+        let mut p = self.playback.lock().unwrap();
+        let count = match reason {
+            "renderer" => &mut p.render_resets,
+            "display" => &mut p.display_resets,
+            _ => &mut p.format_resets,
+        };
+        *count = Some((count.unwrap_or(0) + 1).min(1_000_000));
+    }
+
+    pub(crate) fn processing(&self, wait: Duration, init: Option<Duration>, work: Duration,
         convert: Option<Duration>, callback: Option<Duration>, gap: Option<Duration>,
         output: Option<bool>, error: bool) {
         let mut p = self.playback.lock().unwrap();
         let peak = |x: Option<u32>, y: Option<Duration>| {
             x.max(y.map(|d| d.as_millis().min(60000) as u32))
         };
+        for (i, d) in [Some(wait), Some(work), convert, callback, gap].into_iter().enumerate() {
+            if let Some(d) = d {
+                p.observed[i] = true;
+                p.hist[i].add(d.as_micros().div_ceil(1000).min(3000) as u32);
+            }
+        }
         p.init_ms = peak(p.init_ms, init);
         p.work_ms = peak(p.work_ms, Some(work));
         p.convert_ms = peak(p.convert_ms, convert);

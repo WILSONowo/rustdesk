@@ -57,6 +57,7 @@ pub struct Capturer {
     duplication: ComPtr<IDXGIOutputDuplication>,
     fastlane: bool,
     surface: ComPtr<IDXGISurface>,
+    staging: ComPtr<ID3D11Texture2D>,
     texture: ComPtr<ID3D11Texture2D>,
     width: usize,
     height: usize,
@@ -175,6 +176,7 @@ impl Capturer {
             fastlane: desc.DesktopImageInSystemMemory == TRUE
                 && desc.ModeDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT,
             surface: ComPtr(ptr::null_mut()),
+            staging: ComPtr(ptr::null_mut()),
             texture: ComPtr(ptr::null_mut()),
             width: display.width() as usize,
             height: display.height() as usize,
@@ -490,24 +492,27 @@ impl Capturer {
             wrap_hresult((*self.duplication.0).MapDesktopSurface(&mut rect))?;
             self.frame_state = FrameState::Mapped;
         } else {
-            self.surface = ComPtr(self.ohgodwhat(frame.0)?);
-            wrap_hresult((*self.surface.0).Map(&mut rect, DXGI_MAP_READ))?;
+            self.copy_for_readback(frame.0)?;
+            if let Err(e) = wrap_hresult((*self.surface.0).Map(&mut rect, DXGI_MAP_READ)) {
+                self.staging = ComPtr(ptr::null_mut());
+                self.surface = ComPtr(ptr::null_mut());
+                return Err(e);
+            }
             self.frame_state = FrameState::Mapped;
         }
         Ok((rect.pBits, rect.Pitch))
     }
 
     // copy from GPU memory to system memory
-    unsafe fn ohgodwhat(&mut self, frame: *mut IDXGIResource) -> io::Result<*mut IDXGISurface> {
+    unsafe fn copy_for_readback(&mut self, frame: *mut IDXGIResource) -> io::Result<()> {
         let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
-        (*frame).QueryInterface(
+        wrap_hresult((*frame).QueryInterface(
             &IID_ID3D11Texture2D,
             &mut texture as *mut *mut _ as *mut *mut _,
-        );
+        ))?;
         let texture = ComPtr(texture);
 
-        #[allow(invalid_value)]
-        let mut texture_desc = mem::MaybeUninit::uninit().assume_init();
+        let mut texture_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
         (*texture.0).GetDesc(&mut texture_desc);
 
         let mut source = texture.0;
@@ -516,6 +521,21 @@ impl Capturer {
             (*source).GetDesc(&mut texture_desc);
         }
 
+        // This cache belongs to this capturer/device. ReleaseFrame unmaps
+        // first. Never reuse an allocation with a different resource layout.
+        if !self.staging.is_null() && !self.surface.is_null() {
+            let mut old: D3D11_TEXTURE2D_DESC = mem::zeroed();
+            (*self.staging.0).GetDesc(&mut old);
+            if old.Width == texture_desc.Width && old.Height == texture_desc.Height
+                && old.Format == texture_desc.Format && old.MipLevels == texture_desc.MipLevels
+                && old.ArraySize == texture_desc.ArraySize
+                && old.SampleDesc.Count == texture_desc.SampleDesc.Count
+                && old.SampleDesc.Quality == texture_desc.SampleDesc.Quality
+            {
+                (*self.context.0).CopyResource(self.staging.0.cast(), source.cast());
+                return Ok(());
+            }
+        }
         texture_desc.Usage = D3D11_USAGE_STAGING;
         texture_desc.BindFlags = 0;
         texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -531,14 +551,16 @@ impl Capturer {
         let readable = ComPtr(readable);
 
         let mut surface = ptr::null_mut();
-        (*readable.0).QueryInterface(
+        wrap_hresult((*readable.0).QueryInterface(
             &IID_IDXGISurface,
             &mut surface as *mut *mut _ as *mut *mut _,
-        );
+        ))?;
 
         (*self.context.0).CopyResource(readable.0 as *mut _, source as *mut _);
 
-        Ok(surface)
+        self.surface = ComPtr(surface);
+        self.staging = readable;
+        Ok(())
     }
 
     pub fn frame<'a>(&'a mut self, timeout: UINT) -> io::Result<Frame<'a>> {
@@ -637,10 +659,10 @@ impl Capturer {
             }
 
             let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
-            (*frame.0).QueryInterface(
+            wrap_hresult((*frame.0).QueryInterface(
                 &IID_ID3D11Texture2D,
                 &mut texture as *mut *mut _ as *mut *mut _,
-            );
+            ))?;
             let texture = ComPtr(texture);
             self.texture = texture;
 
@@ -754,6 +776,8 @@ impl Capturer {
                 };
                 self.frame_state = FrameState::Acquired;
                 if let Err(err) = result {
+                    self.staging = ComPtr(ptr::null_mut());
+                    self.surface = ComPtr(ptr::null_mut());
                     first_error = Some(err);
                 }
             }

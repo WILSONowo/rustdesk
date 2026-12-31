@@ -432,8 +432,14 @@ class MainService : Service() {
                                 if (imageReader !== this@MainService.imageReader) return@setOnImageAvailableListener
                                 val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
                                 val crop = image.cropRect
-                                val buffer = plane.buffer.duplicate()
-                                buffer.position(crop.top * plane.rowStride + crop.left * plane.pixelStride)
+                                if (crop.isEmpty || crop.left < 0 || crop.top < 0 ||
+                                    crop.right > image.width || crop.bottom > image.height ||
+                                    plane.pixelStride != 4 || plane.rowStride < crop.right * 4L
+                                ) return@setOnImageAvailableListener
+                                val offset = crop.top.toLong() * plane.rowStride + crop.left * 4L
+                                val buffer = plane.buffer
+                                if (offset >= buffer.limit()) return@setOnImageAvailableListener
+                                buffer.position(offset.toInt())
                                 FFI.onVideoFrameUpdate(buffer.slice(), crop.width(), crop.height(),
                                     plane.rowStride, plane.pixelStride)
                             }
