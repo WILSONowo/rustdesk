@@ -3252,6 +3252,18 @@ fn wire_cm_check_clients_length_impl(
         },
     )
 }
+fn wire_cm_stop_if_idle_impl(port_: MessagePort) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap::<_, _, _, bool>(
+        WrapInfo {
+            debug_name: "cm_stop_if_idle",
+            port: Some(port_),
+            mode: FfiCallMode::Normal,
+        },
+        move || move |task_callback| Ok(cm_stop_if_idle()),
+    )
+}
+
+
 fn wire_cm_get_clients_length_impl(port_: MessagePort) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap::<_, _, _, usize>(
         WrapInfo {

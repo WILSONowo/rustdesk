@@ -561,6 +561,8 @@ const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
+// The programs in the terminals wait while a send is blocked, for a vanished client until this ends.
+const SEND_TIMEOUT_TERMINAL: u64 = SEND_TIMEOUT_VIDEO * 5;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether the DRM backend can serve a Wayland login screen here.
@@ -1153,6 +1155,11 @@ impl Connection<'_> {
                         ipc::Data::FileReadError { id, file_num, err, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_read_error(id, file_num, err).await;
+                            }
+                        }
+                        ipc::Data::FileReadSkipped { id, file_num, err, conn_id } => {
+                            if conn_id == conn.inner.id() && conn.cm_read_job_ids.contains(&id) {
+                                conn.send(fs::new_skip_error(id, err, file_num)).await;
                             }
                         }
                         ipc::Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, conn_id } => {
@@ -3387,8 +3394,9 @@ impl Connection<'_> {
             }
 
             self.stream.set_send_timeout(
-                if self.file_transfer.is_some()
-                    || self.terminal
+                if self.terminal {
+                    SEND_TIMEOUT_TERMINAL
+                } else if self.file_transfer.is_some()
                     || matches!(self.lr.union, Some(login_request::Union::PortForward(_)))
                 {
                     SEND_TIMEOUT_OTHER
@@ -4130,6 +4138,7 @@ impl Connection<'_> {
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
                                                 pipelined: true,
+                                                skip_unreadable: s.skip_unreadable,
                                             });
                                         } else {
                                             // Handle file reading in Connection on non-Windows
@@ -4146,6 +4155,10 @@ impl Connection<'_> {
                                                 true, // check file count limit
                                             )
                                             .await;
+                                            if let Some(job) = fs::get_job(id, &mut self.read_jobs)
+                                            {
+                                                job.skip_unreadable = s.skip_unreadable;
+                                            }
                                         }
                                     }
                                     JobType::Printer => {
@@ -5254,6 +5267,12 @@ impl Connection<'_> {
             msg_out.set_message_box(res);
             msg_out
         };
+
+        // Released controllers still offer the menu without keyboard permission: tell them.
+        if !self.peer_keyboard_enabled() {
+            self.send(make_msg("Peer denied".to_owned())).await;
+            return;
+        }
 
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {

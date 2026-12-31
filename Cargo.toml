@@ -276,9 +276,9 @@ tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "e
 # Pinned by rev, not branch: a fork branch can be rewritten out from under the lockfile.
 # webrtc: SettingEngine cannot reach the ICE agent's max_binding_requests, which decides how
 # long the answerer keeps checking a pair that has not answered yet.
-webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
-webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
-webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
+webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "c8b9ffa01d7c6b1b31d99cd804d77bf0871d2486" }
+webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "c8b9ffa01d7c6b1b31d99cd804d77bf0871d2486" }
+webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "c8b9ffa01d7c6b1b31d99cd804d77bf0871d2486" }
 
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."

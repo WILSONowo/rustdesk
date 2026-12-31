@@ -1052,6 +1052,8 @@ abstract class Rustdesk {
 
   FlutterRustBridgeTaskConstMeta get kCmCheckClientsLengthConstMeta;
 
+  Future<bool> cmStopIfIdle({dynamic hint});
+
   Future<int> cmGetClientsLength({dynamic hint});
 
   FlutterRustBridgeTaskConstMeta get kCmGetClientsLengthConstMeta;
@@ -5482,6 +5484,24 @@ class RustdeskImpl implements Rustdesk {
         debugName: "cm_check_clients_length",
         argNames: ["length"],
       );
+
+  Future<bool> cmStopIfIdle({dynamic hint}) {
+    return _platform.executeNormal(FlutterRustBridgeTask(
+      callFfi: (port_) => _platform.inner.wire_cm_stop_if_idle(port_),
+      parseSuccessData: _wire2api_bool,
+      constMeta: kCmStopIfIdleConstMeta,
+      argValues: [],
+      hint: hint,
+    ));
+  }
+
+  FlutterRustBridgeTaskConstMeta get kCmStopIfIdleConstMeta =>
+      const FlutterRustBridgeTaskConstMeta(
+        debugName: "cm_stop_if_idle",
+        argNames: [],
+      );
+
+
 
   Future<int> cmGetClientsLength({dynamic hint}) {
     return _platform.executeNormal(FlutterRustBridgeTask(
@@ -11709,6 +11729,22 @@ class RustdeskWire implements FlutterRustBridgeWireBase {
           'wire_cm_check_clients_length');
   late final _wire_cm_check_clients_length =
       _wire_cm_check_clients_lengthPtr.asFunction<void Function(int, int)>();
+
+  void wire_cm_stop_if_idle(
+    int port_,
+  ) {
+    return _wire_cm_stop_if_idle(
+      port_,
+    );
+  }
+
+  late final _wire_cm_stop_if_idlePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Int64)>>(
+          'wire_cm_stop_if_idle');
+  late final _wire_cm_stop_if_idle =
+      _wire_cm_stop_if_idlePtr.asFunction<void Function(int)>();
+
+
 
   void wire_cm_get_clients_length(
     int port_,

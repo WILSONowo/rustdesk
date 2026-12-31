@@ -1880,6 +1880,13 @@ pub fn cm_get_clients_length() -> usize {
     crate::ui_cm_interface::get_clients_length()
 }
 
+pub fn cm_stop_if_idle() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return crate::ui_cm_interface::stop_ipc_if_idle();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return true;
+}
+
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
     crate::keyboard::shortcuts::reload_from_config();
@@ -2181,6 +2188,11 @@ pub fn session_on_waiting_for_image_dialog_show(session_id: SessionID) {
 
 pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        if session.lc.read().unwrap().view_only.v
+            || !*session.server_keyboard_enabled.read().unwrap()
+        {
+            return;
+        }
         session.toggle_virtual_display(index, on);
         flutter::session_update_virtual_display(&session, index, on);
     }

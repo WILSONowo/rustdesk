@@ -1459,6 +1459,13 @@ pub extern "C" fn wire_cm_check_clients_length(port_: i64, length: usize) {
 }
 
 #[no_mangle]
+pub extern "C" fn wire_cm_stop_if_idle(port_: i64) {
+    wire_cm_stop_if_idle_impl(port_)
+}
+
+
+
+#[no_mangle]
 pub extern "C" fn wire_cm_get_clients_length(port_: i64) {
     wire_cm_get_clients_length_impl(port_)
 }
