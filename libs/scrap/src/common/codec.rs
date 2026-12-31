@@ -262,6 +262,14 @@ impl Encoder {
             av1: av1_useable,
             h264: h264_useable,
             h265: h265_useable,
+            // Advertise capability independently of the viewers' current request.
+            i444: Some(CodecAbility {
+                vp9: decodings.values().all(|d| d.i444.vp9),
+                av1: decodings.values().all(|d| d.i444.av1),
+                h265: decodings.values().all(|d| d.i444.h265),
+                avc444v2: decodings.values().all(|d| d.i444.avc444v2),
+                ..Default::default()
+            }).into(),
             ..Default::default()
         });
         // find the most frequent preference

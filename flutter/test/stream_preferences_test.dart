@@ -5,6 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/stream_preferences.dart';
 
 void main() {
+  test('unknown or revoked color never stays checked', () {
+    for (final state in [null, '', '0:1', '4:', '1:2']) {
+      final choice = ColorChoice.read(state);
+      expect(choice.available || choice.checked, isFalse);
+    }
+    final ready = ColorChoice.read('5:0');
+    expect(ready.available, isTrue);
+    expect(ready.checked, isFalse);
+    expect(ready.request(true), '5:1');
+    expect(ColorChoice.read('5:1').checked, isTrue);
+    expect(ColorChoice.read('6:0').checked, isFalse);
+  });
   testWidgets('mobile remote quality and FPS remain independent', (t) async {
     final session = Object();
     var stored = 0;

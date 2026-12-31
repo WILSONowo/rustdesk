@@ -1094,15 +1094,13 @@ TToggleMenu trueColorMenu(FFI ffi) {
   final codec = data.codecFormat?.toUpperCase() ?? '';
   final supported = pi.platformAdditions.containsKey('rev_display_hz') ||
       versionCmp(pi.version, '1.2.4') >= 0;
-  bool avc() => bind.sessionGetToggleOptionSync(
-      sessionId: sid, arg: 'rev-avc444-available');
-  bool rext() => bind.sessionGetToggleOptionSync(
-      sessionId: sid, arg: 'rev-rext-available');
-  final available = supported && supportsTrueColor(codec, rext: rext(), avc: avc());
-  final enabled = bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
+  final state = ColorChoice.read(bind.sessionGetCommonSync(
+      sessionId: sid, key: 'rev-color', param: ''));
+  final available = state.available;
+  final enabled = state.checked;
   final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
   final zh = lang == 'cn' || lang == 'tw' || (lang.isEmpty ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : lang).startsWith('zh');
-  final reason = !supported
+  final reason = !available && !supported
       ? (zh ? '对端版本不支持。' : 'The remote version lacks support.')
       : codec.isEmpty ? (zh ? '正在协商编码。' : 'Negotiating codec.')
       : !available && codec == 'H265'
@@ -1119,12 +1117,12 @@ TToggleMenu trueColorMenu(FFI ffi) {
     actionId: kShortcutActionToggleTrueColor,
     value: enabled,
     child: optionHelpLabel('True color (4:4:4)', tip),
-    onChanged: !available && !enabled ? null : (v) async {
-      if (v == null || ffi.closed || sid != ffi.sessionId ||
-          (v && !supportsTrueColor(ffi.qualityMonitorModel.data.codecFormat, rext: rext(), avc: avc()))) return;
-      if (bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444) != v) {
-        await bind.sessionToggleOption(sessionId: sid, value: kOptionI444);
-        await bind.sessionChangePreferCodec(sessionId: sid);
+    onChanged: !available ? null : (v) async {
+      if (v == null || ffi.closed || sid != ffi.sessionId || v == enabled) return;
+      await bind.sessionSetCommon(
+          sessionId: sid, key: 'rev-color', value: state.request(v));
+      if (!ffi.closed && sid == ffi.sessionId) {
+        ffi.qualityMonitorModel.refreshColor();
       }
     },
   );

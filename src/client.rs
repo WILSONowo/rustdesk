@@ -2832,16 +2832,15 @@ impl VideoHandler {
                     self.fail_counter = 0;
                 } else {
                     if self.fail_counter < usize::MAX {
-                        if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
+                        if res.is_err() && self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
                             log::error!("decode first frame failed");
                             self.fail_counter = MAX_DECODE_FAIL_COUNTER;
                         } else {
                             self.fail_counter += 1;
                         }
-                        log::error!(
-                            "Failed to handle video frame, fail counter: {}",
-                            self.fail_counter
-                        );
+                        if res.is_ok() {
+                            log::debug!("Decoder waiting for output ({})", self.fail_counter);
+                        }
                     }
                 }
                 self.first_frame = false;
@@ -2979,6 +2978,7 @@ pub struct LoginConfigHandler {
     features: Option<Features>,
     pub session_id: u64, // used for local <-> server communication
     pub supported_encoding: SupportedEncoding,
+    pub(crate) color_gate: ColorGate,
     restarting_remote_device: bool,
     // Start time of the restart grace window. On Windows the peer may briefly
     // reconnect before the real reboot disconnect.
@@ -3048,7 +3048,91 @@ fn mp66_frame_limit_respects_policy_and_custom_rates() {
     assert_eq!(frame_limit(i32::MAX, true), 60);
 }
 
+// The ticket belongs to one codec in one live session. A delayed menu action
+// cannot enable color on a new stream, even after switching back to that codec.
+#[derive(Default)]
+pub(crate) struct ColorGate {
+    format: Option<CodecFormat>,
+    ticket: u64,
+}
+
+impl ColorGate {
+    fn update(&mut self, format: Option<CodecFormat>) -> bool {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if self.format == format { return false; }
+        self.format = format;
+        self.ticket = if format.is_some() {
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        } else { 0 };
+        true
+    }
+
+    fn accepts(&self, ticket: u64) -> bool {
+        self.format.is_some() && self.ticket == ticket
+    }
+}
+
+#[test]
+fn mp77_color_ticket_expires_on_codec_change_and_reconnect() {
+    let mut h = LoginConfigHandler::default();
+    assert!(h.color_menu().is_empty());
+    assert!(!h.color_capable(CodecFormat::VP9));
+    h.supported_encoding.i444.mut_or_insert_default().vp9 = true;
+    assert!(h.color_capable(CodecFormat::VP9));
+    assert!(!h.color_capable(CodecFormat::VP8));
+    let gate = &mut h.color_gate;
+    assert!(gate.update(Some(CodecFormat::VP9)));
+    let first = gate.ticket;
+    assert!(!gate.update(Some(CodecFormat::VP9)));
+    assert!(gate.accepts(first));
+    assert!(gate.update(Some(CodecFormat::AV1)));
+    assert!(!gate.accepts(first));
+    gate.update(None);
+    assert!(!gate.accepts(0));
+    gate.update(Some(CodecFormat::VP9));
+    assert!(!gate.accepts(first));
+    h.supported_encoding.i444.mut_or_insert_default().vp9 = false;
+    assert!(h.color_menu().is_empty());
+    assert!(h.apply_color(&format!("{}:1", h.color_gate.ticket)).is_none());
+}
+
 impl LoginConfigHandler {
+    fn color_capable(&self, format: CodecFormat) -> bool {
+        let e = &self.supported_encoding;
+        !self.mark_unsupported.contains(&format) && match format {
+            CodecFormat::VP9 => e.i444.vp9,
+            CodecFormat::AV1 => e.av1 && e.i444.av1,
+            CodecFormat::H264 => e.h264 && e.i444.avc444v2 && scrap::avc444::available(false),
+            CodecFormat::H265 => e.h265 && e.i444.h265 && scrap::rext::available(false),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn color_menu(&self) -> String {
+        if !self.color_gate.format.is_some_and(|f| self.color_capable(f)) { return String::new(); }
+        format!("{}:{}", self.color_gate.ticket, self.get_toggle_option("i444") as u8)
+    }
+
+    pub(crate) fn apply_color(&mut self, value: &str) -> Option<Message> {
+        let (token, request) = value.split_once(':')?;
+        if !self.color_gate.accepts(token.parse().ok()?)
+            || !matches!(request, "1" | "0")
+            || !self.color_gate.format.is_some_and(|f| self.color_capable(f))
+            || self.get_toggle_option("i444") == (request == "1") { return None; }
+        self.set_option("i444".into(), if request == "1" { "Y".into() } else { String::new() });
+        Some(self.update_supported_decodings())
+    }
+
+    fn sync_color(&mut self, format: CodecFormat) -> (bool, Option<Message>) {
+        let ok = self.color_capable(format);
+        let changed = self.color_gate.update(ok.then_some(format));
+        if !ok && format != CodecFormat::Unknown && self.get_toggle_option("i444") {
+            self.set_option("i444".into(), String::new());
+            return (true, Some(self.update_supported_decodings()));
+        }
+        (changed, None)
+    }
+
     pub(crate) fn set_hash(&mut self, hash: Hash) {
         self.hash = hash;
     }
@@ -3134,6 +3218,7 @@ impl LoginConfigHandler {
             }
         }
         self.session_id = sid;
+        self.color_gate.update(None);
         self.supported_encoding = Default::default();
         self.clear_restarting_remote_device();
         // Three scopes: what was decided about this PEER, what this CLIENT is set up as (proxy),
@@ -4179,7 +4264,7 @@ pub enum MediaData {
     VideoQueue(u64),
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
-    Reset,
+    Reset(&'static str),
     RecordScreen(bool),
 }
 
@@ -4441,7 +4526,8 @@ pub fn start_video_thread<F, T>(
                             ));
                         }
                     }
-                    MediaData::Reset => {
+                    MediaData::Reset(reason) => {
+                        log::debug!("Decoder reset requested: {reason}");
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }

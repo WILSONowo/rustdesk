@@ -210,7 +210,16 @@ void main() {
     addTearDown(() => temporary.delete(recursive: true));
     final outside = await Directory('${temporary.path}/outside').create();
     final downloads = await Directory('${temporary.path}/downloads').create();
-    await Link('${downloads.path}/docs').create(outside.path);
+    if (Platform.isWindows) {
+      // Directory junctions exercise reparse handling without symlink privileges.
+      final result = await Process.run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        r'New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_TARGET -ErrorAction Stop'
+      ], environment: {'TEST_LINK': '${downloads.path}/docs', 'TEST_TARGET': outside.path});
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+    } else {
+      await Link('${downloads.path}/docs').create(outside.path);
+    }
     destination.directory.path = downloads.path;
     destination.options.isWindows = Platform.isWindows;
     fetcher.emptyDirectories = ['/remote/docs/empty'];

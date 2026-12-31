@@ -81,6 +81,7 @@ struct OutputKey {
 #[cfg(windows)]
 struct DxgiRecoveryState {
     output: Option<OutputKey>,
+    announcement: Option<(i32, u64, Arc<Message>)>,
     fallback_at: Option<Instant>,
     probes: usize,
     encoder_checked: bool,
@@ -95,6 +96,7 @@ impl DxgiRecoveryState {
     fn new() -> Self {
         Self {
             output: None,
+            announcement: None,
             fallback_at: None,
             probes: 0,
             encoder_checked: false,
@@ -114,6 +116,17 @@ impl DxgiRecoveryState {
         self.output = Some(output.clone());
         self.restart_pending = planned;
         planned
+    }
+
+    // bind() drops this memo when the output, adapter, dimensions or layout
+    // epoch change. A re-subscription also requires a fresh snapshot.
+    fn needs_announcement(&mut self, owner: i32, subscribers: u64, msg: &Arc<Message>) -> bool {
+        if self.announcement.as_ref().is_some_and(|(id, generation, last)|
+            *id == owner && *generation == subscribers && last == msg) {
+            return false;
+        }
+        self.announcement = Some((owner, subscribers, msg.clone()));
+        true
     }
 
     fn probe_due(&mut self, now: Instant) -> bool {
@@ -774,7 +787,7 @@ fn run_capture(vs: VideoService) -> ResultType<()> {
     }
     #[cfg(windows)]
     if vs.source.is_monitor() {
-        announce_privacy_mode_display(&sp, display_idx, &c)?;
+        announce_privacy_mode_display(&sp, display_idx, &c, &dxgi_recovery_state)?;
     }
     VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
     VIDEO_QOS
@@ -1571,10 +1584,12 @@ fn announce_privacy_mode_display(
     sp: &GenericService,
     display_idx: usize,
     ci: &CapturerInfo,
+    state: &Mutex<DxgiRecoveryState>,
 ) -> ResultType<()> {
     if ci.privacy_mode_id == INVALID_PRIVACY_MODE_CONN_ID
         || !is_current_privacy_mode_impl(crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY)
     {
+        state.lock().unwrap().announcement = None;
         return Ok(());
     }
     crate::display_service::check_displays_changed().ok();
@@ -1583,7 +1598,10 @@ fn announce_privacy_mode_display(
         return Ok(());
     };
     let msg_out = Arc::new(msg_out);
-    sp.send_shared(msg_out.clone());
+    let epoch = sp.subscription_epoch();
+    if state.lock().unwrap().needs_announcement(ci.privacy_mode_id, epoch, &msg_out) {
+        sp.send_shared(msg_out.clone());
+    }
     sp.snapshot(move |sps| {
         sps.send_shared(msg_out.clone());
         Ok(())
@@ -1972,6 +1990,31 @@ mod tests {
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn mp77_privacy_refresh_preserves_decoder_until_output_or_subscriber_changes() {
+    let mut state = DxgiRecoveryState::new();
+    let mut output = OutputKey::default();
+    let msg = Arc::new(Message::new());
+    state.bind(&output);
+    assert!(state.needs_announcement(1, 1, &msg));
+    for _ in 0..83 {
+        state.bind(&output);
+        assert!(!state.needs_announcement(1, 1, &msg));
+    }
+    assert!(state.needs_announcement(1, 2, &msg));
+    assert!(state.needs_announcement(2, 2, &msg));
+    let mut moved = Message::new();
+    moved.set_misc(Misc::new());
+    assert!(state.needs_announcement(2, 2, &Arc::new(moved.clone())));
+    output.epoch += 1;
+    state.bind(&output);
+    assert!(state.needs_announcement(2, 2, &Arc::new(moved.clone())));
+    output.name.push('B');
+    state.bind(&output);
+    assert!(state.needs_announcement(2, 2, &Arc::new(moved)));
 }
 
 #[cfg(all(windows, test))]

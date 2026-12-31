@@ -28,6 +28,8 @@ pub struct ServiceInner<T: Subscriber + From<ConnInner>> {
     handle: Option<JoinHandle<()>>,
     subscribes: HashMap<i32, T>,
     new_subscribes: HashMap<i32, T>,
+    #[cfg(windows)]
+    subscription_epoch: u64,
     active: bool,
     need_snapshot: bool,
     options: HashMap<String, String>,
@@ -42,6 +44,11 @@ pub struct ServiceTmpl<T: Subscriber + From<ConnInner>>(Arc<RwLock<ServiceInner<
 pub struct ServiceSwap<T: Subscriber + From<ConnInner>>(ServiceTmpl<T>);
 pub type GenericService = ServiceTmpl<ConnInner>;
 impl ServiceTmpl<ConnInner> {
+    #[cfg(windows)]
+    pub(super) fn subscription_epoch(&self) -> u64 {
+        self.0.read().unwrap().subscription_epoch
+    }
+
     pub(super) fn single_native_sender(&self) -> Option<crate::video_timing::Tx> {
         let service = self.0.read().unwrap();
         if service.subscribes.len() != 1 || !service.new_subscribes.is_empty() {
@@ -121,6 +128,8 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         if lock.subscribes.get(&sub.id()).is_some() {
             return;
         }
+        #[cfg(windows)]
+        { lock.subscription_epoch = lock.subscription_epoch.wrapping_add(1); }
         if lock.need_snapshot {
             lock.new_subscribes.insert(sub.id(), sub.into());
         } else {

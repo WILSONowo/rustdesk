@@ -260,6 +260,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        self.handler.lc.write().unwrap().color_gate.update(None);
         // A reconnect reuses the session, and desktop hosts announce keyboard permission only
         // when it is off: a revoke from the previous connection must not outlive it.
         *self.handler.server_keyboard_enabled.write().unwrap() = true;
@@ -625,6 +626,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         _ = status_timer.tick() => {
                             if self.is_connected && self.handler.is_default() {
+                                self.sync_color();
                                 let available = (scrap::rext::available(false), scrap::avc444::available(false));
                                 if available != rext_advertised {
                                     rext_advertised = available;
@@ -801,6 +803,10 @@ impl<T: InvokeUiSession> Remote<T> {
             .lock()
             .unwrap()
             .set_disconnected(round);
+
+        if _set_disconnected_ok && self.handler.lc.write().unwrap().color_gate.update(None) {
+            self.handler.update_quality_status(QualityStatus::default());
+        }
 
         #[cfg(not(target_os = "ios"))]
         if self.handler.is_default() && _set_disconnected_ok {
@@ -1725,12 +1731,12 @@ impl<T: InvokeUiSession> Remote<T> {
             Data::ResetDecoder(display) => match display {
                 Some(display) => {
                     if let Some(v) = self.video_threads.get_mut(&display) {
-                        v.video_sender.send(MediaData::Reset).ok();
+                        v.video_sender.send(MediaData::Reset("renderer")).ok();
                     }
                 }
                 None => {
                     for (_, v) in self.video_threads.iter_mut() {
-                        v.video_sender.send(MediaData::Reset).ok();
+                        v.video_sender.send(MediaData::Reset("renderer")).ok();
                     }
                 }
             },
@@ -2078,6 +2084,17 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
+    fn sync_color(&self) {
+        if !self.is_connected || !self.handler.is_default() { return; }
+        let (changed, msg) = self.handler.lc.write().unwrap().sync_color(self.video_format);
+        if let Some(msg) = msg { self.sender.send(Data::Message(msg)).ok(); }
+        if changed {
+            self.handler.update_quality_status(QualityStatus {
+                codec_format: Some(self.video_format), ..Default::default()
+            });
+        }
+    }
+
     async fn handle_video_frame(&mut self, vf: VideoFrame, peer: &mut Stream) {
         crate::diagnostics::received();
         if !self.first_frame {
@@ -2088,7 +2105,11 @@ impl<T: InvokeUiSession> Remote<T> {
             self.send_toggle_virtual_display_msg(peer).await;
             self.send_toggle_privacy_mode_msg(peer).await;
         }
-        self.video_format = CodecFormat::from(&vf);
+        let format = CodecFormat::from(&vf);
+        if self.video_format != format {
+            self.video_format = format;
+            self.sync_color();
+        }
 
         let display = vf.display as usize;
         if !self.video_threads.contains_key(&display) {
@@ -2791,7 +2812,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SwitchDisplay(s)) => {
                         self.handler.handle_peer_switch_display(&s);
                         if let Some(thread) = self.video_threads.get_mut(&(s.display as usize)) {
-                            thread.video_sender.send(MediaData::Reset).ok();
+                            thread.video_sender.send(MediaData::Reset("display")).ok();
                         }
 
                         let mut scale = 1.0;
@@ -2931,6 +2952,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SupportedEncoding(e)) => {
                         log::info!("update supported encoding:{:?}", e);
                         self.handler.lc.write().unwrap().supported_encoding = e;
+                        self.sync_color();
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);

@@ -3072,6 +3072,13 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
         if key == "android-key-batch-v1" {
             return android_keys::send(&s, session_id, &value);
         }
+        if key == "rev-color" {
+            let msg = s.lc.write().unwrap().apply_color(&value);
+            if let Some(msg) = msg {
+                crate::client::Interface::send(s.as_ref(), crate::client::Data::Message(msg));
+            }
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");
@@ -3094,7 +3101,9 @@ pub fn session_get_common(
     #[allow(unused_variables)] param: String,
 ) -> Option<String> {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        let v = if key == "is_screenshot_supported" {
+        let v = if key == "rev-color" {
+            s.lc.read().unwrap().color_menu()
+        } else if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
         } else if key == "login_method" {
             s.lc.read().unwrap().get_login_method().to_owned()

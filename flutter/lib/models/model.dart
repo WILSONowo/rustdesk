@@ -4012,6 +4012,8 @@ class QualityMonitorModel with ChangeNotifier {
     }
   }
 
+  void refreshColor() => notifyListeners();
+
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
       final playback = evt['playback'];

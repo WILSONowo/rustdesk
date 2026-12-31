@@ -160,7 +160,8 @@ pub(super) async fn send(
         if let Some(t)=ticket.as_mut(){t.start(3);}
         let limit = (budget(conn.rtt()) * 2).min(STALL);
         let remaining = ticket.as_ref().map_or(limit, |t| t.remaining(limit));
-        ensure!(!remaining.is_zero(), "frame open deadline");
+        // Expiry before open_uni is sender backlog, not a stream-open failure.
+        ensure!(!remaining.is_zero(), "video queue stalled");
         let deadline = Instant::now() + remaining;
         let mut stream = timeout_at(deadline, conn.open_uni()).await
             .map_err(|_| anyhow!("frame open deadline"))??;
